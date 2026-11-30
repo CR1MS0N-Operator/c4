@@ -135,3 +135,34 @@ func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestSetFollowsSymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.toml")
+	if err := os.WriteFile(target, []byte("[mythic]\nhost = \"10.0.0.5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "c4.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Set(link, "mythic.hasura_secret", "s3cret"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("symlink was replaced with a regular file")
+	}
+	cfg, err := Load(target)
+	if err != nil {
+		t.Fatalf("Load target: %v", err)
+	}
+	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "10.0.0.5" {
+		t.Errorf("target not updated through symlink: %+v", cfg.Mythic)
+	}
+}

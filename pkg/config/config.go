@@ -190,6 +190,13 @@ func Set(path, key string, value any) error {
 // over path, so a local user holding an open fd on the old file cannot read
 // the new contents.
 func write(v *viper.Viper, path string) error {
+	// When path is a symlink, replace its target rather than the link itself,
+	// so other paths to the same config keep resolving to the updated file.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to resolve config path %q: %w", path, err)
+	}
 	dir := filepath.Dir(path)
 	if err := EnsureDir(dir); err != nil {
 		return err
