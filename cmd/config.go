@@ -48,13 +48,13 @@ var configSetCmd = &cobra.Command{
 	Short: "Set a config value",
 	Long: `Set a config value in the config file, keeping all other keys.
 
-If value is omitted or "-", it is read from stdin (prompted for, without echo,
-on a terminal). Keys containing "secret" must be given this way so the value
-never appears in the process list or shell history, and their value is not
-printed.`,
+If value is omitted or "-", it is read from stdin. On a Linux terminal it is
+prompted for without echo; on other platforms pipe it on stdin with "-". Keys
+containing "secret" must be given this way so the value never appears in the
+process list or shell history, and their value is not printed.`,
 	Example: `  c4 config set mythic.host 10.0.0.5
-  c4 config set mythic.hasura_secret            # prompts without echo
-  printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -`,
+  c4 config set mythic.hasura_secret            # Linux: prompts without echo
+  printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -  # any platform`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		key := args[0]
