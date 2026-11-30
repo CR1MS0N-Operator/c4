@@ -235,6 +235,9 @@ func TestSetRefusesNonRegularTarget(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected refusal to write through symlink to device node")
 	}
+	if !strings.Contains(err.Error(), "non-regular") {
+		t.Fatalf("expected the file-type guard to refuse, got: %v", err)
+	}
 	fi, serr := os.Stat(os.DevNull)
 	if serr != nil {
 		t.Fatal(serr)

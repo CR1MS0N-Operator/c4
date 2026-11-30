@@ -186,25 +186,72 @@ func Set(path, key string, value any) error {
 	return write(v, path)
 }
 
-// write writes v to path as TOML with FileMode. It follows a symlink so the
-// link's target is updated rather than replaced, refuses to clobber a
-// non-regular file (e.g. a device node reached through a symlink), and tightens
-// an existing file to FileMode before writing so the Hasura secret is never
-// briefly readable by other local users.
+// write writes v to path as TOML with FileMode. It prefers an atomic temp-file
+// + rename so a failed write (e.g. out of disk) leaves the original intact and a
+// local user who still has the old file open keeps reading the old inode rather
+// than the rotated secret. It follows a symlink to update the link's target,
+// refuses to clobber a non-regular file, and falls back to an in-place write
+// when the parent directory is not writable or the path is a dangling symlink.
 func write(v *viper.Viper, path string) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		if fi, serr := os.Stat(resolved); serr == nil && !fi.Mode().IsRegular() {
 			return fmt.Errorf("refusing to write config to non-regular file %q", resolved)
 		}
 		path = resolved
-	} else if !os.IsNotExist(err) {
+	} else if os.IsNotExist(err) {
+		// A dangling symlink resolves to nothing; write in place so the open
+		// follows the link and creates its target instead of the rename
+		// replacing the link itself.
+		if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return writeInPlace(v, path)
+		}
+	} else {
 		return fmt.Errorf("failed to resolve config path %q: %w", path, err)
 	}
-	if err := EnsureDir(filepath.Dir(path)); err != nil {
+
+	dir := filepath.Dir(path)
+	if err := EnsureDir(dir); err != nil {
 		return err
 	}
-	// Tighten an existing file before writing so the new contents land in a
-	// 0600 file; a missing file is created at FileMode below.
+	tmp, err := os.CreateTemp(dir, ".c4-*.toml")
+	if err != nil {
+		// The temp+rename needs a writable parent directory. When the directory
+		// is not writable but the existing file is (e.g. a managed config dir),
+		// fall back to an in-place write so file ownership still lets the
+		// operator save changes. This write cannot be atomic.
+		if os.IsPermission(err) {
+			return writeInPlace(v, path)
+		}
+		return fmt.Errorf("failed to create temp config in %q: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	// WriteConfigTo uses the configured type (TOML) rather than a filename
+	// extension, so a path like config.json still receives TOML that Load reads.
+	if err := v.WriteConfigTo(tmp); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := os.Chmod(tmpPath, FileMode); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to replace config %q: %w", path, err)
+	}
+	return nil
+}
+
+// writeInPlace writes v to path as TOML with FileMode without the temp+rename
+// dance, for when the parent directory is not writable or the path is a dangling
+// symlink. It tightens an existing file to FileMode before writing so the secret
+// never lands in a world-readable file.
+func writeInPlace(v *viper.Viper, path string) error {
 	if err := os.Chmod(path, FileMode); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
 	}
@@ -212,8 +259,6 @@ func write(v *viper.Viper, path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open config %q: %w", path, err)
 	}
-	// WriteConfigTo uses the configured type (TOML) rather than the filename's
-	// extension, so a path like config.json still receives TOML that Load reads.
 	if err := v.WriteConfigTo(f); err != nil {
 		f.Close()
 		return fmt.Errorf("failed to write config %q: %w", path, err)
