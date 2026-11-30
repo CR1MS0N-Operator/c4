@@ -36,9 +36,11 @@ See [Mythic TLS](#mythic-tls) before sending the admin secret. An alternative co
 `c4.toml` holds the Hasura admin secret, so C4 writes it with mode `0600` and creates `~/.c4` with mode `0700`. `c4 config set` refuses a value on the command line for any key containing `secret` (it would show in the process list and shell history) and never prints it back:
 
 ```bash
-c4 config set mythic.hasura_secret                            # prompts, no echo
-printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -  # reads stdin
+c4 config set mythic.hasura_secret                            # Linux: prompts, no echo
+printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -  # any platform: reads stdin
 ```
+
+The no-echo prompt is Linux-only; on other platforms pipe the value on stdin with the `-` form.
 
 Inspect status after configuring the connection:
 
