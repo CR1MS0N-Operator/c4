@@ -166,3 +166,36 @@ func TestSetFollowsSymlinkTarget(t *testing.T) {
 		t.Errorf("target not updated through symlink: %+v", cfg.Mythic)
 	}
 }
+
+func TestSetFallsBackWhenDirNotWritable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("directory permissions do not constrain root")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c4.toml")
+	if err := os.WriteFile(path, []byte("[mythic]\nhost = \"10.0.0.5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+
+	if err := Set(path, "mythic.hasura_secret", "s3cret"); err != nil {
+		t.Fatalf("Set with non-writable dir: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "10.0.0.5" {
+		t.Errorf("config not updated in place: %+v", cfg.Mythic)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != FileMode {
+		t.Errorf("mode = %o, want %o", fi.Mode().Perm(), FileMode)
+	}
+}

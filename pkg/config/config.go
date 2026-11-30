@@ -201,8 +201,16 @@ func write(v *viper.Viper, path string) error {
 	if err := EnsureDir(dir); err != nil {
 		return err
 	}
+	v.SetConfigPermissions(FileMode)
 	tmp, err := os.CreateTemp(dir, ".c4-*.toml")
 	if err != nil {
+		// The atomic temp+rename needs a writable parent directory. When the
+		// directory is not writable but the existing file is (e.g. a managed
+		// config dir), fall back to an in-place write so file ownership still
+		// lets the operator save changes.
+		if os.IsPermission(err) {
+			return writeInPlace(v, path)
+		}
 		return fmt.Errorf("failed to create temp config in %q: %w", dir, err)
 	}
 	tmpPath := tmp.Name()
@@ -211,7 +219,6 @@ func write(v *viper.Viper, path string) error {
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	defer os.Remove(tmpPath)
-	v.SetConfigPermissions(FileMode)
 	if err := v.WriteConfigAs(tmpPath); err != nil {
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
@@ -220,6 +227,18 @@ func write(v *viper.Viper, path string) error {
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("failed to replace config %q: %w", path, err)
+	}
+	return nil
+}
+
+// writeInPlace writes v directly to path with FileMode. It is the fallback for
+// write when the parent directory does not permit the temp+rename dance.
+func writeInPlace(v *viper.Viper, path string) error {
+	if err := v.WriteConfigAs(path); err != nil {
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := os.Chmod(path, FileMode); err != nil {
+		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
 	}
 	return nil
 }
