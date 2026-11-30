@@ -9,6 +9,13 @@ import (
 	"github.com/spf13/viper"
 )
 
+const (
+	// FileMode is the mode of the config file; it holds the Hasura admin secret.
+	FileMode os.FileMode = 0o600
+	// DirMode is the mode of directories c4 creates for its config.
+	DirMode os.FileMode = 0o700
+)
+
 // Config is the top-level C4 configuration structure.
 type Config struct {
 	Defaults DefaultsConfig `mapstructure:"defaults"`
@@ -129,11 +136,6 @@ func Save(path string, cfg *Config) error {
 		return fmt.Errorf("config is nil")
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("failed to create config directory %q: %w", dir, err)
-	}
-
 	v := viper.New()
 	v.SetConfigType("toml")
 	if err := v.MergeConfigMap(map[string]any{
@@ -164,8 +166,117 @@ func Save(path string, cfg *Config) error {
 		return fmt.Errorf("failed to merge config map: %w", err)
 	}
 
-	if err := v.WriteConfigAs(path); err != nil {
+	return write(v, path)
+}
+
+// Set updates a single key in the config file at path, keeping every other
+// key already in the file. The file is created if it does not exist.
+func Set(path, key string, value any) error {
+	v := viper.New()
+	v.SetConfigType("toml")
+	v.SetConfigFile(path)
+	if _, err := os.Stat(path); err == nil {
+		if err := v.ReadInConfig(); err != nil {
+			return fmt.Errorf("failed to read config %q: %w", path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to stat config path %q: %w", path, err)
+	}
+	v.Set(key, value)
+	return write(v, path)
+}
+
+// write writes v to path as TOML with FileMode. It prefers an atomic temp-file
+// + rename so a failed write (e.g. out of disk) leaves the original intact and a
+// local user who still has the old file open keeps reading the old inode rather
+// than the rotated secret. It follows a symlink to update the link's target,
+// refuses to clobber a non-regular file, and falls back to an in-place write
+// when the parent directory is not writable or the path is a dangling symlink.
+func write(v *viper.Viper, path string) error {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		if fi, serr := os.Stat(resolved); serr == nil && !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing to write config to non-regular file %q", resolved)
+		}
+		path = resolved
+	} else if os.IsNotExist(err) {
+		// A dangling symlink resolves to nothing; write in place so the open
+		// follows the link and creates its target instead of the rename
+		// replacing the link itself.
+		if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return writeInPlace(v, path)
+		}
+	} else {
+		return fmt.Errorf("failed to resolve config path %q: %w", path, err)
+	}
+
+	dir := filepath.Dir(path)
+	if err := EnsureDir(dir); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".c4-*.toml")
+	if err != nil {
+		// The temp+rename needs a writable parent directory. When the directory
+		// is not writable but the existing file is (e.g. a managed config dir),
+		// fall back to an in-place write so file ownership still lets the
+		// operator save changes. This write cannot be atomic.
+		if os.IsPermission(err) {
+			return writeInPlace(v, path)
+		}
+		return fmt.Errorf("failed to create temp config in %q: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	// WriteConfigTo uses the configured type (TOML) rather than a filename
+	// extension, so a path like config.json still receives TOML that Load reads.
+	if err := v.WriteConfigTo(tmp); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := os.Chmod(tmpPath, FileMode); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to replace config %q: %w", path, err)
+	}
+	return nil
+}
+
+// writeInPlace writes v to path as TOML with FileMode without the temp+rename
+// dance, for when the parent directory is not writable or the path is a dangling
+// symlink. It tightens an existing file to FileMode before writing so the secret
+// never lands in a world-readable file.
+func writeInPlace(v *viper.Viper, path string) error {
+	if err := os.Chmod(path, FileMode); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, FileMode)
+	if err != nil {
+		return fmt.Errorf("failed to open config %q: %w", path, err)
+	}
+	if err := v.WriteConfigTo(f); err != nil {
+		f.Close()
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := os.Chmod(path, FileMode); err != nil {
+		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
+	}
+	return nil
+}
+
+// EnsureDir creates dir and any missing parents with DirMode. Existing
+// directories keep their mode.
+func EnsureDir(dir string) error {
+	if err := os.MkdirAll(dir, DirMode); err != nil {
+		return fmt.Errorf("failed to create config directory %q: %w", dir, err)
 	}
 	return nil
 }
@@ -182,11 +293,11 @@ func Init(path string) error {
 	dir := filepath.Dir(path)
 	providersDir := filepath.Join(dir, "providers")
 
-	if err := os.MkdirAll(providersDir, 0o755); err != nil {
-		return fmt.Errorf("failed to create providers directory %q: %w", providersDir, err)
+	if err := EnsureDir(providersDir); err != nil {
+		return err
 	}
 
-	if err := os.WriteFile(path, []byte(defaultConfigText), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(defaultConfigText), FileMode); err != nil {
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	return nil
