@@ -199,3 +199,47 @@ func TestSetFallsBackWhenDirNotWritable(t *testing.T) {
 		t.Errorf("mode = %o, want %o", fi.Mode().Perm(), FileMode)
 	}
 }
+
+func TestSetWritesTOMLForJSONPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c4.json")
+	if err := Set(path, "mythic.hasura_secret", "s3cret"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > 0 && data[0] == '{' {
+		t.Errorf("config written as JSON, not TOML: %s", data)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Mythic.HasuraSecret != "s3cret" {
+		t.Errorf("round-trip failed: %+v", cfg.Mythic)
+	}
+}
+
+func TestSetRefusesNonRegularTarget(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can clobber device nodes; the guard still refuses but skip to be safe")
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "c4.toml")
+	if err := os.Symlink(os.DevNull, link); err != nil {
+		t.Fatal(err)
+	}
+	err := Set(link, "mythic.hasura_secret", "s3cret")
+	if err == nil {
+		t.Fatal("expected refusal to write through symlink to device node")
+	}
+	fi, serr := os.Stat(os.DevNull)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if fi.Mode().IsRegular() {
+		t.Error("os.DevNull was replaced with a regular file")
+	}
+}

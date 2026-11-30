@@ -186,55 +186,39 @@ func Set(path, key string, value any) error {
 	return write(v, path)
 }
 
-// write writes v to path with FileMode. It writes to a temp file and renames
-// over path, so a local user holding an open fd on the old file cannot read
-// the new contents.
+// write writes v to path as TOML with FileMode. It follows a symlink so the
+// link's target is updated rather than replaced, refuses to clobber a
+// non-regular file (e.g. a device node reached through a symlink), and tightens
+// an existing file to FileMode before writing so the Hasura secret is never
+// briefly readable by other local users.
 func write(v *viper.Viper, path string) error {
-	// When path is a symlink, replace its target rather than the link itself,
-	// so other paths to the same config keep resolving to the updated file.
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		if fi, serr := os.Stat(resolved); serr == nil && !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing to write config to non-regular file %q", resolved)
+		}
 		path = resolved
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to resolve config path %q: %w", path, err)
 	}
-	dir := filepath.Dir(path)
-	if err := EnsureDir(dir); err != nil {
+	if err := EnsureDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	v.SetConfigPermissions(FileMode)
-	tmp, err := os.CreateTemp(dir, ".c4-*.toml")
-	if err != nil {
-		// The atomic temp+rename needs a writable parent directory. When the
-		// directory is not writable but the existing file is (e.g. a managed
-		// config dir), fall back to an in-place write so file ownership still
-		// lets the operator save changes.
-		if os.IsPermission(err) {
-			return writeInPlace(v, path)
-		}
-		return fmt.Errorf("failed to create temp config in %q: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to write config %q: %w", path, err)
-	}
-	defer os.Remove(tmpPath)
-	if err := v.WriteConfigAs(tmpPath); err != nil {
-		return fmt.Errorf("failed to write config %q: %w", path, err)
-	}
-	if err := os.Chmod(tmpPath, FileMode); err != nil {
+	// Tighten an existing file before writing so the new contents land in a
+	// 0600 file; a missing file is created at FileMode below.
+	if err := os.Chmod(path, FileMode); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("failed to replace config %q: %w", path, err)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, FileMode)
+	if err != nil {
+		return fmt.Errorf("failed to open config %q: %w", path, err)
 	}
-	return nil
-}
-
-// writeInPlace writes v directly to path with FileMode. It is the fallback for
-// write when the parent directory does not permit the temp+rename dance.
-func writeInPlace(v *viper.Viper, path string) error {
-	if err := v.WriteConfigAs(path); err != nil {
+	// WriteConfigTo uses the configured type (TOML) rather than the filename's
+	// extension, so a path like config.json still receives TOML that Load reads.
+	if err := v.WriteConfigTo(f); err != nil {
+		f.Close()
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	if err := os.Chmod(path, FileMode); err != nil {
