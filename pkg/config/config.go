@@ -241,11 +241,8 @@ func write(v *viper.Viper, path string) error {
 		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		// Rename cannot replace some writable files (e.g. a bind-mounted config
-		// on Linux returns EBUSY/EXDEV). Fall back to an in-place write so the
-		// update still lands; this loses the rename's atomicity.
 		os.Remove(tmpPath)
-		return writeInPlace(v, path)
+		return fmt.Errorf("failed to replace config %q: %w", path, err)
 	}
 	return nil
 }
