@@ -72,6 +72,8 @@ The standalone `start` and `stop` commands currently accept only Mythic. Exec-pr
 
 **Mythic teardown:** `c4 destroy mythic` runs `docker compose down -v` for the instance's project, then asks before deleting the Mythic data directory (`mythic.data_dir`). `c4 stop mythic` runs `docker compose stop` for the project: containers are stopped but kept, along with volumes and data; use `destroy` for full teardown.
 
+**Exec-provider teardown (Linux only for tracked processes):** `deploy` records the started process group with a random per-deploy identity token, and `destroy` signals that group only after verifying a member still carries the token, so a recycled process id is never killed. Verification reads `/proc`, so it works on Linux only. On macOS and other platforms no process group is tracked: an exec provider there needs a `stop` command, and `deploy` without one kills the started process and fails rather than leaving it unmanageable. A start command that scrubs its environment (for example `exec env -i ...`) cannot be tracked: without a `stop` command, `deploy` kills it and fails rather than leaving an unmanageable process running.
+
 ### Logging
 
 | Global flag | Effect |
