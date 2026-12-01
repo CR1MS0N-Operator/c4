@@ -25,18 +25,16 @@ var destroyCmd = &cobra.Command{
 		force, _ := cmd.Flags().GetBool("force")
 
 		if c2 == "mythic" {
-			return destroyMythic(cmd, c2, force)
+			return destroyMythic(cmd, c2, force, bufio.NewReader(os.Stdin))
 		}
 
 		if !force {
 			fmt.Printf("Are you sure you want to destroy the %s instance? [y/N]: ", c2)
-			reader := bufio.NewReader(os.Stdin)
-			resp, err := reader.ReadString('\n')
+			resp, err := readAnswer(bufio.NewReader(os.Stdin))
 			if err != nil {
-				return fmt.Errorf("failed to read confirmation: %w", err)
+				return err
 			}
-			resp = strings.TrimSpace(strings.ToLower(resp))
-			if resp != "y" && resp != "yes" {
+			if !isYes(resp) {
 				fmt.Println("Destroy cancelled.")
 				return nil
 			}
@@ -49,11 +47,27 @@ var destroyCmd = &cobra.Command{
 	},
 }
 
+// readAnswer reads one confirmation line and returns it trimmed and lowercased.
+// EOF yields an empty answer without an error so callers apply their own
+// default. Prompts on the same logical flow must share one bufio.Reader so
+// piped input buffered by an earlier read is not lost to a later one.
+func readAnswer(r *bufio.Reader) (string, error) {
+	resp, err := r.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("failed to read confirmation: %w", err)
+	}
+	return strings.TrimSpace(strings.ToLower(resp)), nil
+}
+
+func isYes(answer string) bool {
+	return answer == "y" || answer == "yes"
+}
+
 // destroyMythic tears down the Mythic Compose project (containers, networks
 // and named volumes) and then offers to purge the host-side Mythic data
 // directory. The data purge always asks for confirmation, even with --force,
 // because it deletes files outside Docker.
-func destroyMythic(cmd *cobra.Command, c2 string, force bool) error {
+func destroyMythic(cmd *cobra.Command, c2 string, force bool, reader *bufio.Reader) error {
 	name, err := mythicProject(cmd, c2)
 	if err != nil {
 		return err
@@ -65,13 +79,11 @@ func destroyMythic(cmd *cobra.Command, c2 string, force bool) error {
 
 	if !force {
 		fmt.Printf("Are you sure you want to destroy the Mythic instance '%s' (containers, networks and volumes)? [y/N]: ", name)
-		reader := bufio.NewReader(os.Stdin)
-		resp, err := reader.ReadString('\n')
+		resp, err := readAnswer(reader)
 		if err != nil {
-			return fmt.Errorf("failed to read confirmation: %w", err)
+			return err
 		}
-		resp = strings.TrimSpace(strings.ToLower(resp))
-		if resp != "y" && resp != "yes" {
+		if !isYes(resp) {
 			fmt.Println("Destroy cancelled.")
 			return nil
 		}
@@ -85,12 +97,12 @@ func destroyMythic(cmd *cobra.Command, c2 string, force bool) error {
 	}
 	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
 
-	return purgeMythicData()
+	return purgeMythicData(reader)
 }
 
 // purgeMythicData offers to delete the configured Mythic data directory.
 // The prompt defaults to no; EOF (non-interactive input) also means no.
-func purgeMythicData() error {
+func purgeMythicData(reader *bufio.Reader) error {
 	dataDir, err := mythicDataDir()
 	if err != nil {
 		return err
@@ -107,12 +119,11 @@ func purgeMythicData() error {
 	}
 
 	fmt.Printf("Mythic data directory %s still holds data. Delete it permanently? [y/N]: ", dataDir)
-	resp, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("failed to read confirmation: %w", err)
+	resp, err := readAnswer(reader)
+	if err != nil {
+		return err
 	}
-	resp = strings.TrimSpace(strings.ToLower(resp))
-	if resp != "y" && resp != "yes" {
+	if !isYes(resp) {
 		fmt.Printf("Kept Mythic data at %s\n", dataDir)
 		return nil
 	}

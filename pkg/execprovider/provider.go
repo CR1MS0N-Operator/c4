@@ -240,6 +240,7 @@ func (p *Provider) Deploy(_ context.Context) error {
 // so children of the start command cannot be orphaned.
 func (p *Provider) Destroy(ctx context.Context) error {
 	stopped := false
+	var stopErr error
 
 	if p.cfg.StopCmd != "" {
 		timeout := time.Duration(p.cfg.Timeout) * time.Second
@@ -250,10 +251,13 @@ func (p *Provider) Destroy(ctx context.Context) error {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 
+		// A failing stop command must not skip process-group cleanup below:
+		// the detached start process would keep running untracked.
 		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("%s stop failed: %w", p.name, err)
+			stopErr = fmt.Errorf("%s stop failed: %w", p.name, err)
+		} else {
+			stopped = true
 		}
-		stopped = true
 	}
 
 	pidPath, err := p.pidPath()
@@ -274,6 +278,9 @@ func (p *Provider) Destroy(ctx context.Context) error {
 		stopped = true
 	}
 
+	if stopErr != nil {
+		return stopErr
+	}
 	if !stopped {
 		return fmt.Errorf("%s: nothing to destroy (no stop command configured and no running process recorded)", p.name)
 	}
@@ -282,7 +289,10 @@ func (p *Provider) Destroy(ctx context.Context) error {
 
 // killGroup terminates the process group recorded at deploy time: SIGTERM,
 // a grace period, then SIGKILL. A stale pid file (group already gone) is not
-// an error.
+// an error. The pid file stores only the pgid; if the group exited and its id
+// was recycled by an unrelated process group, that group would be signalled —
+// accepted risk for a local operator tool, revisit if providers run untrusted
+// start commands.
 func (p *Provider) killGroup(pgid int) {
 	if !groupExists(pgid) {
 		return

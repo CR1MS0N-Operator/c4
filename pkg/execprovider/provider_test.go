@@ -252,3 +252,42 @@ func TestDestroyNothingRunning(t *testing.T) {
 		t.Fatal("expected error when nothing to destroy, got nil")
 	}
 }
+
+func TestDestroyStopFailureStillKillsGroup(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "svc.yaml")
+	if err := os.WriteFile(cfgPath, []byte(`
+type: exec
+name: "svc"
+start: "sleep 30"
+stop: "exit 1"
+timeout: 5
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(*cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	pidData, err := os.ReadFile(filepath.Join(dir, "svc.pid"))
+	if err != nil {
+		t.Fatalf("pid file: %v", err)
+	}
+	pgid, _ := strconv.Atoi(strings.TrimSpace(string(pidData)))
+
+	err = p.Destroy(context.Background())
+	if err == nil {
+		t.Fatal("expected stop-command error, got nil")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for groupExists(pgid) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if groupExists(pgid) {
+		t.Fatal("process group still alive after Destroy despite stop failure")
+	}
+}
