@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
@@ -16,6 +17,7 @@ type composeControl interface {
 	Down(ctx context.Context, name, composeFile string, removeVolumes bool) error
 	Stop(ctx context.Context, name, composeFile string) error
 	ProjectContainers(ctx context.Context, name string) ([]string, error)
+	ProjectVolumes(ctx context.Context, name string) ([]string, error)
 	MountsInUse(ctx context.Context, path string) (bool, error)
 }
 
@@ -43,7 +45,9 @@ func mythicCompose() (*docker.ComposeManager, string, error) {
 	return docker.NewComposeManager(rootConfig.Docker.Socket, ""), localPath, nil
 }
 
-// mythicDataDir returns the configured Mythic data directory, expanded.
+// mythicDataDir returns the configured Mythic data directory, expanded and
+// resolved to an absolute path: docker reports bind-mount sources as absolute
+// paths, so mount comparisons and deletion must agree on the same form.
 func mythicDataDir() (string, error) {
 	if rootConfig == nil {
 		return "", fmt.Errorf("config not loaded")
@@ -52,5 +56,9 @@ func mythicDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return dir, nil
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve Mythic data directory %q: %w", dir, err)
+	}
+	return abs, nil
 }

@@ -158,7 +158,11 @@ func (p *MythicProvider) Destroy(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("check mythic compose project %q: %w", p.name, err)
 	}
-	if len(containers) == 0 {
+	volumes, err := dm.ProjectVolumes(ctx, p.name)
+	if err != nil {
+		return fmt.Errorf("check mythic compose project %q volumes: %w", p.name, err)
+	}
+	if len(containers) == 0 && len(volumes) == 0 {
 		return fmt.Errorf("no compose project %q found (nothing was destroyed)", p.name)
 	}
 	if err := dm.Down(ctx, p.name, p.cfg.LocalPath, true); err != nil {

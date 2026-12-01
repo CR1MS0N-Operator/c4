@@ -88,11 +88,20 @@ func destroyMythic(cc composeControl, localPath, dataDir, name string, force boo
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
+	// Docker teardown has work to do when the project has containers or
+	// leftover compose-labeled volumes (down without -v leaves those behind).
+	// The stricter host-directory guard in purgeMythicData is separate:
+	// leftover volumes alone never prove the data directory belongs to this
+	// project.
 	containers, err := cc.ProjectContainers(ctx, name)
 	if err != nil {
 		return fmt.Errorf("check Mythic project '%s': %w", name, err)
 	}
-	if len(containers) == 0 {
+	volumes, err := cc.ProjectVolumes(ctx, name)
+	if err != nil {
+		return fmt.Errorf("check Mythic project '%s' volumes: %w", name, err)
+	}
+	if len(containers) == 0 && len(volumes) == 0 {
 		return fmt.Errorf("no Compose project '%s' found (nothing was destroyed); use --name if the instance runs under a different project name", name)
 	}
 
@@ -150,6 +159,20 @@ func purgeMythicData(cc composeControl, dataDir string, reader *bufio.Reader) er
 	}
 	if !isYes(resp) {
 		fmt.Printf("Kept Mythic data at %s\n", dataDir)
+		return nil
+	}
+
+	// The operator may have taken minutes to answer; another project can have
+	// mounted the directory meanwhile. Recheck as close to deletion as
+	// possible — the first check only keeps an unsafe prompt from appearing.
+	recheckCtx, recheckCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer recheckCancel()
+	inUse, err = cc.MountsInUse(recheckCtx, dataDir)
+	if err != nil {
+		return fmt.Errorf("recheck whether Mythic data directory %q is still in use: %w", dataDir, err)
+	}
+	if inUse {
+		fmt.Printf("Kept Mythic data at %s: a container mounted it while confirmation was open\n", dataDir)
 		return nil
 	}
 	if err := os.RemoveAll(dataDir); err != nil {
