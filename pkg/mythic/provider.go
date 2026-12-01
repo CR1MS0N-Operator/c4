@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
+	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/CR1MS0N-Operator/c4/pkg/graphql"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 )
@@ -19,11 +20,18 @@ type MythicProvider struct {
 	name   string
 	cfg    config.C2Config
 	client *graphql.Client
+	docker *docker.ComposeManager
 }
 
 // NewMythicProvider creates a new Mythic provider instance.
 func NewMythicProvider(name string, cfg config.C2Config) *MythicProvider {
 	return &MythicProvider{name: name, cfg: cfg}
+}
+
+// NewMythicProviderWithDocker creates a Mythic provider whose lifecycle
+// operations (Destroy) shell out to docker compose through the given socket.
+func NewMythicProviderWithDocker(name string, cfg config.C2Config, socket string) *MythicProvider {
+	return &MythicProvider{name: name, cfg: cfg, docker: docker.NewComposeManager(socket, "")}
 }
 
 // Type returns the provider type.
@@ -134,9 +142,20 @@ func (p *MythicProvider) Deploy(_ context.Context) error {
 	return fmt.Errorf("not yet implemented")
 }
 
-// Destroy tears down the Mythic instance.
-func (p *MythicProvider) Destroy(_ context.Context) error {
-	return fmt.Errorf("not yet implemented")
+// Destroy tears down the Mythic Compose project (containers, networks and
+// named volumes) for this provider's instance name.
+func (p *MythicProvider) Destroy(ctx context.Context) error {
+	if p.cfg.LocalPath == "" {
+		return fmt.Errorf("mythic.local_path not set in config")
+	}
+	dm := p.docker
+	if dm == nil {
+		dm = docker.NewComposeManager("", "")
+	}
+	if err := dm.Down(ctx, p.name, p.cfg.LocalPath, true); err != nil {
+		return fmt.Errorf("destroy mythic compose project %q: %w", p.name, err)
+	}
+	return nil
 }
 
 // meResponse is used to unmarshal the operator health-check query.
@@ -193,13 +212,13 @@ type c2profileResponse struct {
 }
 
 type c2profile struct {
-	ID              int    `json:"id"`
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	Running         bool   `json:"running"`
-	ContainerRunning bool  `json:"container_running"`
-	Deleted         bool   `json:"deleted"`
-	Semver          string `json:"semver"`
+	ID               int    `json:"id"`
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	Running          bool   `json:"running"`
+	ContainerRunning bool   `json:"container_running"`
+	Deleted          bool   `json:"deleted"`
+	Semver           string `json:"semver"`
 }
 
 // Listeners returns all non-deleted C2 profiles from Mythic.
@@ -318,6 +337,7 @@ func (p *MythicProvider) StopListener(ctx context.Context, id string) error {
 
 	return nil
 }
+
 // callbackResponse is used to unmarshal the callback query.
 type callbackResponse struct {
 	Data struct {
@@ -326,19 +346,19 @@ type callbackResponse struct {
 }
 
 type mythicCallback struct {
-	ID             int    `json:"id"`
-	DisplayID      int    `json:"display_id"`
-	IP             string `json:"ip"`
-	Host           string `json:"host"`
-	User           string `json:"user"`
-	ProcessName    string `json:"process_name"`
-	PID            int    `json:"pid"`
-	OS             string `json:"os"`
-	Architecture   string `json:"architecture"`
-	LastCheckin    string `json:"last_checkin"`
-	SleepInfo      string `json:"sleep_info"`
-	Description    string `json:"description"`
-	Domain         string `json:"domain"`
+	ID           int    `json:"id"`
+	DisplayID    int    `json:"display_id"`
+	IP           string `json:"ip"`
+	Host         string `json:"host"`
+	User         string `json:"user"`
+	ProcessName  string `json:"process_name"`
+	PID          int    `json:"pid"`
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	LastCheckin  string `json:"last_checkin"`
+	SleepInfo    string `json:"sleep_info"`
+	Description  string `json:"description"`
+	Domain       string `json:"domain"`
 }
 
 // payloadResponse is used to unmarshal the payload query.
@@ -349,14 +369,14 @@ type payloadResponse struct {
 }
 
 type mythicPayload struct {
-	ID          int    `json:"id"`
-	UUID        string `json:"uuid"`
-	Description string `json:"description"`
-	AutoGen     bool   `json:"auto_generated"`
-	BuildPhase  string `json:"build_phase"`
+	ID                int    `json:"id"`
+	UUID              string `json:"uuid"`
+	Description       string `json:"description"`
+	AutoGen           bool   `json:"auto_generated"`
+	BuildPhase        string `json:"build_phase"`
 	PayloadTypeSemver string `json:"payload_type_semver"`
-	OS          string `json:"os"`
-	CreationTime string `json:"creation_time"`
+	OS                string `json:"os"`
+	CreationTime      string `json:"creation_time"`
 }
 
 // Callbacks returns active callbacks from Mythic.

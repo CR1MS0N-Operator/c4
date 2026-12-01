@@ -3,7 +3,9 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -22,6 +24,10 @@ var destroyCmd = &cobra.Command{
 		c2 := args[0]
 		force, _ := cmd.Flags().GetBool("force")
 
+		if c2 == "mythic" {
+			return destroyMythic(cmd, c2, force)
+		}
+
 		if !force {
 			fmt.Printf("Are you sure you want to destroy the %s instance? [y/N]: ", c2)
 			reader := bufio.NewReader(os.Stdin)
@@ -37,16 +43,84 @@ var destroyCmd = &cobra.Command{
 		}
 
 		switch c2 {
-		case "mythic":
-			return destroyMythic()
 		default:
 			return destroyExec(c2)
 		}
 	},
 }
 
-func destroyMythic() error {
-	return fmt.Errorf("mythic destroy: not yet implemented (use 'c4 stop mythic')")
+// destroyMythic tears down the Mythic Compose project (containers, networks
+// and named volumes) and then offers to purge the host-side Mythic data
+// directory. The data purge always asks for confirmation, even with --force,
+// because it deletes files outside Docker.
+func destroyMythic(cmd *cobra.Command, c2 string, force bool) error {
+	name, err := mythicProject(cmd, c2)
+	if err != nil {
+		return err
+	}
+	dm, localPath, err := mythicCompose()
+	if err != nil {
+		return err
+	}
+
+	if !force {
+		fmt.Printf("Are you sure you want to destroy the Mythic instance '%s' (containers, networks and volumes)? [y/N]: ", name)
+		reader := bufio.NewReader(os.Stdin)
+		resp, err := reader.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("failed to read confirmation: %w", err)
+		}
+		resp = strings.TrimSpace(strings.ToLower(resp))
+		if resp != "y" && resp != "yes" {
+			fmt.Println("Destroy cancelled.")
+			return nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	if err := dm.Down(ctx, name, localPath, true); err != nil {
+		return fmt.Errorf("destroy Mythic '%s': %w", name, err)
+	}
+	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
+
+	return purgeMythicData()
+}
+
+// purgeMythicData offers to delete the configured Mythic data directory.
+// The prompt defaults to no; EOF (non-interactive input) also means no.
+func purgeMythicData() error {
+	dataDir, err := mythicDataDir()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("check Mythic data directory %q: %w", dataDir, err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	fmt.Printf("Mythic data directory %s still holds data. Delete it permanently? [y/N]: ", dataDir)
+	resp, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("failed to read confirmation: %w", err)
+	}
+	resp = strings.TrimSpace(strings.ToLower(resp))
+	if resp != "y" && resp != "yes" {
+		fmt.Printf("Kept Mythic data at %s\n", dataDir)
+		return nil
+	}
+	if err := os.RemoveAll(dataDir); err != nil {
+		return fmt.Errorf("delete Mythic data directory %q: %w", dataDir, err)
+	}
+	fmt.Printf("Deleted Mythic data at %s\n", dataDir)
+	return nil
 }
 
 func destroyExec(name string) error {
@@ -79,5 +153,6 @@ func destroyExec(name string) error {
 }
 
 func init() {
-	destroyCmd.Flags().BoolP("force", "f", false, "skip confirmation prompt")
+	destroyCmd.Flags().BoolP("force", "f", false, "skip the destroy confirmation prompt")
+	destroyCmd.Flags().String("name", "", "instance name (defaults to c2 name)")
 }

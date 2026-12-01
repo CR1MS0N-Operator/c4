@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/spf13/cobra"
 )
 
@@ -19,36 +18,36 @@ var stopCmd = &cobra.Command{
 		c2 := args[0]
 		switch c2 {
 		case "mythic":
-			return stopMythic()
+			return stopMythic(cmd, c2)
 		default:
 			return fmt.Errorf("unknown C2: %q (supported: mythic)", c2)
 		}
 	},
 }
 
-func stopMythic() error {
-	if rootConfig == nil {
-		return fmt.Errorf("config not loaded")
+func stopMythic(cmd *cobra.Command, c2 string) error {
+	name, err := mythicProject(cmd, c2)
+	if err != nil {
+		return err
+	}
+	dm, localPath, err := mythicCompose()
+	if err != nil {
+		return err
 	}
 
-	localPath := rootConfig.Mythic.LocalPath
-	if localPath == "" {
-		return fmt.Errorf("mythic.local_path not set in config")
-	}
+	rootLogger.Info().Str("name", name).Str("path", localPath).Msg("stopping Mythic")
 
-	rootLogger.Info().Str("path", localPath).Msg("stopping Mythic")
-
-	dm := docker.NewComposeManager(rootConfig.Docker.Socket, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	if err := dm.DownDir(ctx, localPath); err != nil {
+	if err := dm.Down(ctx, name, localPath, false); err != nil {
 		return fmt.Errorf("stopping Mythic: %w", err)
 	}
 
-	fmt.Printf("Mythic stopped\n")
+	fmt.Printf("Mythic '%s' stopped\n", name)
 	return nil
 }
 
 func init() {
+	stopCmd.Flags().String("name", "", "instance name (defaults to c2 name)")
 }
