@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // ComposeManager shells out to the docker compose CLI for lifecycle operations.
@@ -24,10 +26,40 @@ func NewComposeManager(socket string, composeDir string) *ComposeManager {
 	}
 }
 
+// normalizeSocket converts a bare socket path into a DOCKER_HOST URL. Values
+// that already carry a scheme (unix://, tcp://, ssh://, npipe://) are returned
+// unchanged. Anything containing a path separator is a unix socket, absolute
+// or relative; a bare host:port (positive host-and-port syntax) is a TCP
+// endpoint; anything else is treated as a relative unix socket path.
+func normalizeSocket(socket string) string {
+	if socket == "" || strings.Contains(socket, "://") {
+		return socket
+	}
+	if !strings.Contains(socket, "/") && isHostPort(socket) {
+		return "tcp://" + socket
+	}
+	return "unix://" + socket
+}
+
+// isHostPort reports whether s looks like host:port with a numeric port,
+// including bracketed IPv6 forms like [::1]:2375.
+func isHostPort(s string) bool {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *ComposeManager) env() []string {
 	env := os.Environ()
 	if m.socket != "" {
-		env = append(env, "DOCKER_HOST="+m.socket)
+		env = append(env, "DOCKER_HOST="+normalizeSocket(m.socket))
 	}
 	return env
 }
@@ -44,64 +76,227 @@ func (m *ComposeManager) run(ctx context.Context, args ...string) (string, error
 	return out.String(), nil
 }
 
-func (m *ComposeManager) runInDir(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose"}, args...)...)
+// runDocker shells out to the docker CLI itself (not the compose subcommand).
+func (m *ComposeManager) runDocker(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = m.env()
-	if dir != "" {
-		cmd.Dir = dir
-	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("docker compose %v failed: %w\n%s", args, err, out.String())
+		return out.String(), fmt.Errorf("docker %v failed: %w\n%s", args, err, out.String())
 	}
 	return out.String(), nil
 }
 
-// composeFilePath resolves a local_path to a compose file path.
-// If localPath is a directory, appends docker-compose.yml.
-func composeFilePath(localPath string) string {
-	info, err := os.Stat(localPath)
-	if err == nil && info.IsDir() {
-		return filepath.Join(localPath, "docker-compose.yml")
+// composeBaseNames are the compose file names docker compose discovers, in
+// priority order (compose.yaml first per the compose specification).
+// The ordering matches docker compose's own discovery, verified empirically
+// against compose v5: within the modern family .yaml wins, but within the
+// legacy family .yml wins.
+var composeBaseNames = []string{
+	"compose.yaml",
+	"compose.yml",
+	"docker-compose.yml",
+	"docker-compose.yaml",
+}
+
+// composeOverrideNames are the override file names, in priority order.
+// Override precedence also verified empirically: .yml wins within each
+// family, and the modern family wins over legacy regardless of which base
+// file is in use.
+var composeOverrideNames = []string{
+	"compose.override.yml",
+	"compose.override.yaml",
+	"docker-compose.override.yml",
+	"docker-compose.override.yaml",
+}
+
+// ComposeFilePath resolves a local path to the base compose file. If
+// localPath is a directory, the first existing standard compose file name in
+// it wins; when none exists it falls back to compose.yaml so the error
+// surfaces from docker compose itself.
+func ComposeFilePath(localPath string) string {
+	files := ComposeFiles(localPath)
+	if len(files) == 0 {
+		return localPath
 	}
-	return localPath
+	return files[0]
+}
+
+// ComposeFiles resolves a local path to the ordered list of compose files to
+// pass with -f: the base file plus its override file when one exists. Passing
+// -f explicitly disables docker compose's own override discovery, so the
+// override must be listed here or it is silently dropped. If localPath is a
+// file it is used as-is with no override discovery.
+func ComposeFiles(localPath string) []string {
+	info, err := os.Stat(localPath)
+	if err != nil || !info.IsDir() {
+		return []string{localPath}
+	}
+	var base string
+	for _, name := range composeBaseNames {
+		candidate := filepath.Join(localPath, name)
+		if _, err := os.Stat(candidate); err == nil {
+			base = candidate
+			break
+		}
+	}
+	if base == "" {
+		base = filepath.Join(localPath, "compose.yaml")
+	}
+	files := []string{base}
+	for _, name := range composeOverrideNames {
+		candidate := filepath.Join(localPath, name)
+		if _, err := os.Stat(candidate); err == nil {
+			files = append(files, candidate)
+			break
+		}
+	}
+	return files
+}
+
+func fileArgs(localPath string) []string {
+	var args []string
+	for _, f := range ComposeFiles(localPath) {
+		args = append(args, "-f", f)
+	}
+	return args
 }
 
 // Up runs docker compose up -d for the named project and compose file.
 func (m *ComposeManager) Up(ctx context.Context, name, composeFile string) error {
-	file := composeFilePath(composeFile)
-	_, err := m.run(ctx, "-p", name, "-f", file, "up", "-d")
+	args := append([]string{"-p", name}, fileArgs(composeFile)...)
+	args = append(args, "up", "-d")
+	_, err := m.run(ctx, args...)
 	return err
 }
 
-// UpDir runs docker compose up -d in the given directory (uses project name from .env).
-func (m *ComposeManager) UpDir(ctx context.Context, dir string) error {
-	_, err := m.runInDir(ctx, dir, "up", "-d")
+// Down runs docker compose down for the named project and compose file.
+// When removeVolumes is true, named volumes declared in the compose file are
+// removed as well (-v).
+func (m *ComposeManager) Down(ctx context.Context, name, composeFile string, removeVolumes bool) error {
+	args := append([]string{"-p", name}, fileArgs(composeFile)...)
+	args = append(args, "down")
+	if removeVolumes {
+		args = append(args, "-v")
+	}
+	_, err := m.run(ctx, args...)
 	return err
 }
 
-// Down runs docker compose down for the named project.
-func (m *ComposeManager) Down(ctx context.Context, name string) error {
-	_, err := m.run(ctx, "-p", name, "down")
+// Stop runs docker compose stop for the named project: containers are stopped
+// but kept, along with networks, volumes and data.
+func (m *ComposeManager) Stop(ctx context.Context, name, composeFile string) error {
+	args := append([]string{"-p", name}, fileArgs(composeFile)...)
+	args = append(args, "stop")
+	_, err := m.run(ctx, args...)
 	return err
 }
 
-// DownDir runs docker compose down in the given directory.
-func (m *ComposeManager) DownDir(ctx context.Context, dir string) error {
-	_, err := m.runInDir(ctx, dir, "down")
-	return err
+// ProjectContainers lists the container IDs belonging to the named compose
+// project. A project that does not exist yields an empty list — docker
+// compose exits zero either way, so callers must treat empty as "nothing
+// there" rather than inferring success.
+func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]string, error) {
+	out, err := m.run(ctx, "-p", name, "ps", "-a", "-q")
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			ids = append(ids, line)
+		}
+	}
+	return ids, nil
+}
+
+// MountsInUse reports whether any container — running or stopped, since a
+// stopped container keeps its mount configuration and can be restarted —
+// bind-mounts path or a path overlapping it (in either direction). Used
+// before deleting host-side data directories. The path is resolved to an
+// absolute, symlink-evaluated form first because docker reports mount sources
+// as absolute paths; a resolution failure is an error so callers fail closed.
+func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, error) {
+	abs, err := resolveMountTarget(path)
+	if err != nil {
+		return false, err
+	}
+	out, err := m.runDocker(ctx, "ps", "-a", "-q")
+	if err != nil {
+		return false, err
+	}
+	var ids []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			ids = append(ids, line)
+		}
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	args := append([]string{"inspect", "--format", "{{range .Mounts}}{{.Source}}\n{{end}}"}, ids...)
+	out, err = m.runDocker(ctx, args...)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		src := strings.TrimSpace(line)
+		if src == "" {
+			continue
+		}
+		src = filepath.Clean(src)
+		if resolved, err := filepath.EvalSymlinks(src); err == nil {
+			src = resolved
+		}
+		if pathsOverlap(abs, src) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// resolveMountTarget turns a possibly relative path into the absolute,
+// symlink-evaluated form docker reports for mount sources.
+func resolveMountTarget(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q to an absolute path: %w", path, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	return abs, nil
+}
+
+// pathsOverlap reports whether two absolute, cleaned paths are equal or one
+// contains the other.
+func pathsOverlap(a, b string) bool {
+	sep := string(os.PathSeparator)
+	return a == b || strings.HasPrefix(b, a+sep) || strings.HasPrefix(a, b+sep)
+}
+
+// ProjectVolumes lists the names of docker volumes labeled as belonging to
+// the named compose project. Volumes survive down without -v, so a project
+// can have teardown work left even when no containers remain.
+func (m *ComposeManager) ProjectVolumes(ctx context.Context, name string) ([]string, error) {
+	out, err := m.runDocker(ctx, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+name)
+	if err != nil {
+		return nil, err
+	}
+	var vols []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			vols = append(vols, line)
+		}
+	}
+	return vols, nil
 }
 
 // Ps returns the process status for the named project.
 func (m *ComposeManager) Ps(ctx context.Context, name string) (string, error) {
 	return m.run(ctx, "-p", name, "ps")
-}
-
-// PsDir returns the process status for the project in the given directory.
-func (m *ComposeManager) PsDir(ctx context.Context, dir string) (string, error) {
-	return m.runInDir(ctx, dir, "ps")
 }
 
 // Logs returns the logs for the named project.

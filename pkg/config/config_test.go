@@ -246,3 +246,58 @@ func TestSetRefusesNonRegularTarget(t *testing.T) {
 		t.Error("os.DevNull was replaced with a regular file")
 	}
 }
+
+func TestLoadExpandsTildeInPaths(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c4.toml")
+	content := "[mythic]\nlocal_path = \"~/Tools/c2/mythic\"\ndata_dir = \"~/mythic-data\"\n\n[docker]\nsocket = \"unix:///var/run/docker.sock\"\ncompose_dir = \"~/compose\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := map[string]string{
+		cfg.Mythic.LocalPath:  filepath.Join(home, "Tools", "c2", "mythic"),
+		cfg.Mythic.DataDir:    filepath.Join(home, "mythic-data"),
+		cfg.Docker.ComposeDir: filepath.Join(home, "compose"),
+		cfg.Defaults.DataDir:  filepath.Join(home, ".c4", "data"),
+	}
+	for got, w := range want {
+		if got != w {
+			t.Errorf("path = %q, want %q", got, w)
+		}
+	}
+	if cfg.Docker.Socket != "unix:///var/run/docker.sock" {
+		t.Errorf("socket = %q", cfg.Docker.Socket)
+	}
+}
+
+func TestExpandPath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"~/x":                         filepath.Join(home, "x"),
+		"~":                           home,
+		"/abs/path":                   "/abs/path",
+		"rel/path":                    "rel/path",
+		"unix:///var/run/docker.sock": "unix:///var/run/docker.sock",
+	}
+	for in, want := range cases {
+		got, err := ExpandPath(in)
+		if err != nil {
+			t.Errorf("ExpandPath(%q): %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("ExpandPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

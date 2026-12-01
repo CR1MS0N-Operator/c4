@@ -59,8 +59,8 @@ Use `c4 <command> --help` for subcommands and flags.
 | `c4 init` | Generate the default configuration and optionally detect installed frameworks |
 | `c4 deploy <c2>` | Bring up an existing Mythic Compose project, or run a configured exec provider's start command |
 | `c4 start mythic` | Start the existing Mythic Compose project |
-| `c4 stop mythic` | Bring down the Mythic Compose project |
-| `c4 destroy <c2>` | Invoke exec-provider teardown; Mythic teardown is not implemented |
+| `c4 stop mythic` | Stop the Mythic Compose project (containers kept) |
+| `c4 destroy <c2>` | Tear down an instance: Mythic Compose project (`down -v`, optional data-dir purge) or an exec provider's stop/kill |
 | `c4 status [c2]` | Show Mythic and exec-provider status, or filter by name |
 | `c4 listener` | Manage Mythic listeners (C2 profiles) |
 | `c4 callback` | Manage Mythic callbacks |
@@ -68,9 +68,11 @@ Use `c4 <command> --help` for subcommands and flags.
 | `c4 config` | Configuration subcommands: `init`, `set`, and `view` |
 | `c4 detect` | Detect installed C2 frameworks |
 
-The standalone `start` and `stop` commands currently accept only Mythic. Exec-provider deployment runs the provider's configured start command; teardown behavior depends on that provider. There is no dedicated Sliver or Havoc provider, and detection does not imply full lifecycle or API support.
+The standalone `start` and `stop` commands currently accept only Mythic. Exec-provider deployment runs the provider's configured start command; teardown behavior depends on that provider. `deploy`, `start`, `stop` and `destroy` accept `--name` to select the Compose project name (default: the C2 name). There is no dedicated Sliver or Havoc provider, and detection does not imply full lifecycle or API support.
 
-**Mythic teardown:** `c4 destroy mythic` currently returns a not-implemented error. Use `c4 stop mythic` to stop the Compose project; it is not a full data-removal operation.
+**Mythic teardown:** `c4 destroy mythic` runs `docker compose down -v` for the instance's project, then asks before deleting the Mythic data directory (`mythic.data_dir`). `c4 stop mythic` runs `docker compose stop` for the project: containers are stopped but kept, along with volumes and data; use `destroy` for full teardown.
+
+**Exec-provider teardown (Linux only for tracked processes):** `deploy` records the started process group with a random per-deploy identity token, and `destroy` signals that group only after verifying a member still carries the token, so a recycled process id is never killed. Verification reads `/proc`, so it works on Linux only. On macOS and other platforms no process group is tracked: an exec provider there needs a `stop` command, and `deploy` without one kills the started process and fails rather than leaving it unmanageable. A start command that scrubs its environment (for example `exec env -i ...`) cannot be tracked: without a `stop` command, `deploy` kills it and fails rather than leaving an unmanageable process running.
 
 ### Logging
 

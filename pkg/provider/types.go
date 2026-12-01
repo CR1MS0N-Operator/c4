@@ -34,6 +34,7 @@ type HealthCheckResult struct {
 	Message   string    `json:"message,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
 }
+
 // Listener represents a C2 listener.
 type Listener struct {
 	ID       string `json:"id"`
