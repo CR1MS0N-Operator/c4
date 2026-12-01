@@ -12,24 +12,21 @@ import (
 var stopCmd = &cobra.Command{
 	Use:   "stop <c2>",
 	Short: "Stop a running C2 instance",
-	Long:  `Stop a C2 instance via Docker Compose down.`,
+	Long:  `Stop a C2 instance via Docker Compose stop; containers, volumes and data are kept.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
 		switch c2 {
 		case "mythic":
-			return stopMythic(cmd, c2)
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return stopMythic(mythicProject(nameFlag, c2))
 		default:
 			return fmt.Errorf("unknown C2: %q (supported: mythic)", c2)
 		}
 	},
 }
 
-func stopMythic(cmd *cobra.Command, c2 string) error {
-	name, err := mythicProject(cmd, c2)
-	if err != nil {
-		return err
-	}
+func stopMythic(name string) error {
 	dm, localPath, err := mythicCompose()
 	if err != nil {
 		return err
@@ -40,11 +37,21 @@ func stopMythic(cmd *cobra.Command, c2 string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	if err := dm.Down(ctx, name, localPath, false); err != nil {
+	// docker compose exits zero even when the project does not exist, so
+	// verify there is something to stop instead of reporting a silent no-op.
+	containers, err := dm.ProjectContainers(ctx, name)
+	if err != nil {
+		return fmt.Errorf("check Mythic project '%s': %w", name, err)
+	}
+	if len(containers) == 0 {
+		return fmt.Errorf("no Compose project '%s' found; use --name if the instance runs under a different project name", name)
+	}
+
+	if err := dm.Stop(ctx, name, localPath); err != nil {
 		return fmt.Errorf("stopping Mythic: %w", err)
 	}
 
-	fmt.Printf("Mythic '%s' stopped\n", name)
+	fmt.Printf("Mythic '%s' stopped (containers kept; use destroy for full teardown)\n", name)
 	return nil
 }
 

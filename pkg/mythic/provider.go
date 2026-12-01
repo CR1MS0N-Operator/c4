@@ -152,6 +152,15 @@ func (p *MythicProvider) Destroy(ctx context.Context) error {
 	if dm == nil {
 		dm = docker.NewComposeManager("", "")
 	}
+	// docker compose exits zero even when the project does not exist, so
+	// verify there is something to destroy instead of a silent no-op.
+	containers, err := dm.ProjectContainers(ctx, p.name)
+	if err != nil {
+		return fmt.Errorf("check mythic compose project %q: %w", p.name, err)
+	}
+	if len(containers) == 0 {
+		return fmt.Errorf("no compose project %q found (nothing was destroyed)", p.name)
+	}
 	if err := dm.Down(ctx, p.name, p.cfg.LocalPath, true); err != nil {
 		return fmt.Errorf("destroy mythic compose project %q: %w", p.name, err)
 	}

@@ -23,9 +23,19 @@ var destroyCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
 		force, _ := cmd.Flags().GetBool("force")
+		nameFlag, _ := cmd.Flags().GetString("name")
 
 		if c2 == "mythic" {
-			return destroyMythic(cmd, c2, force, bufio.NewReader(os.Stdin))
+			name := mythicProject(nameFlag, c2)
+			dm, localPath, err := mythicCompose()
+			if err != nil {
+				return err
+			}
+			dataDir, err := mythicDataDir()
+			if err != nil {
+				return err
+			}
+			return destroyMythic(dm, localPath, dataDir, name, force, bufio.NewReader(os.Stdin))
 		}
 
 		if !force {
@@ -47,10 +57,12 @@ var destroyCmd = &cobra.Command{
 	},
 }
 
-// readAnswer reads one confirmation line and returns it trimmed and lowercased.
-// EOF yields an empty answer without an error so callers apply their own
-// default. Prompts on the same logical flow must share one bufio.Reader so
-// piped input buffered by an earlier read is not lost to a later one.
+// readAnswer reads one confirmation line and returns it trimmed and
+// lowercased. EOF is not an error: an unterminated final line (piped input
+// without a trailing newline) still counts as its answer, and bare EOF
+// yields the empty string so callers apply their own default. Prompts on the
+// same logical flow must share one bufio.Reader so piped input buffered by
+// an earlier read is not lost to a later one.
 func readAnswer(r *bufio.Reader) (string, error) {
 	resp, err := r.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -67,14 +79,21 @@ func isYes(answer string) bool {
 // and named volumes) and then offers to purge the host-side Mythic data
 // directory. The data purge always asks for confirmation, even with --force,
 // because it deletes files outside Docker.
-func destroyMythic(cmd *cobra.Command, c2 string, force bool, reader *bufio.Reader) error {
-	name, err := mythicProject(cmd, c2)
+//
+// Safety: compose exits zero even when the named project does not exist, so
+// the purge must never be inferred from down succeeding. The project is
+// required to have containers before anything is torn down, and the purge is
+// only offered when no remaining container still mounts the data directory.
+func destroyMythic(cc composeControl, localPath, dataDir, name string, force bool, reader *bufio.Reader) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	containers, err := cc.ProjectContainers(ctx, name)
 	if err != nil {
-		return err
+		return fmt.Errorf("check Mythic project '%s': %w", name, err)
 	}
-	dm, localPath, err := mythicCompose()
-	if err != nil {
-		return err
+	if len(containers) == 0 {
+		return fmt.Errorf("no Compose project '%s' found (nothing was destroyed); use --name if the instance runs under a different project name", name)
 	}
 
 	if !force {
@@ -89,24 +108,19 @@ func destroyMythic(cmd *cobra.Command, c2 string, force bool, reader *bufio.Read
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-
-	if err := dm.Down(ctx, name, localPath, true); err != nil {
+	if err := cc.Down(ctx, name, localPath, true); err != nil {
 		return fmt.Errorf("destroy Mythic '%s': %w", name, err)
 	}
 	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
 
-	return purgeMythicData(reader)
+	return purgeMythicData(cc, dataDir, reader)
 }
 
-// purgeMythicData offers to delete the configured Mythic data directory.
-// The prompt defaults to no; EOF (non-interactive input) also means no.
-func purgeMythicData(reader *bufio.Reader) error {
-	dataDir, err := mythicDataDir()
-	if err != nil {
-		return err
-	}
+// purgeMythicData offers to delete the Mythic data directory, but only when
+// no running container still mounts it — another installation using the same
+// directory must not lose its data. The prompt defaults to no; EOF
+// (non-interactive input) also means no.
+func purgeMythicData(cc composeControl, dataDir string, reader *bufio.Reader) error {
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -115,6 +129,17 @@ func purgeMythicData(reader *bufio.Reader) error {
 		return fmt.Errorf("check Mythic data directory %q: %w", dataDir, err)
 	}
 	if len(entries) == 0 {
+		return nil
+	}
+
+	inUseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	inUse, err := cc.MountsInUse(inUseCtx, dataDir)
+	if err != nil {
+		return fmt.Errorf("check whether Mythic data directory %q is still in use: %w", dataDir, err)
+	}
+	if inUse {
+		fmt.Printf("Kept Mythic data at %s: a running container still mounts it (another installation may be using it)\n", dataDir)
 		return nil
 	}
 

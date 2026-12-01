@@ -18,18 +18,15 @@ var startCmd = &cobra.Command{
 		c2 := args[0]
 		switch c2 {
 		case "mythic":
-			return startMythic(cmd, c2)
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return startMythic(mythicProject(nameFlag, c2))
 		default:
 			return fmt.Errorf("unknown C2: %q (supported: mythic)", c2)
 		}
 	},
 }
 
-func startMythic(cmd *cobra.Command, c2 string) error {
-	name, err := mythicProject(cmd, c2)
-	if err != nil {
-		return err
-	}
+func startMythic(name string) error {
 	dm, localPath, err := mythicCompose()
 	if err != nil {
 		return err

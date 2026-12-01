@@ -1,26 +1,33 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
-	"github.com/spf13/cobra"
 )
 
+// composeControl is the slice of docker.ComposeManager the lifecycle commands
+// use. It exists so tests can substitute a fake; *docker.ComposeManager
+// satisfies it.
+type composeControl interface {
+	Up(ctx context.Context, name, composeFile string) error
+	Down(ctx context.Context, name, composeFile string, removeVolumes bool) error
+	Stop(ctx context.Context, name, composeFile string) error
+	ProjectContainers(ctx context.Context, name string) ([]string, error)
+	MountsInUse(ctx context.Context, path string) (bool, error)
+}
+
 // mythicProject returns the Compose project name for Mythic lifecycle
-// commands: the --name flag when given, otherwise the C2 name ("mythic").
-// deploy/start/stop/destroy all resolve the name through this helper so they
-// always address the same Compose project.
-func mythicProject(cmd *cobra.Command, c2 string) (string, error) {
-	name, err := cmd.Flags().GetString("name")
-	if err != nil {
-		return "", err
+// commands: the --name flag value when given, otherwise the C2 name
+// ("mythic"). deploy/start/stop/destroy all resolve the name through this
+// helper so they always address the same Compose project.
+func mythicProject(nameFlag, c2 string) string {
+	if nameFlag != "" {
+		return nameFlag
 	}
-	if name == "" {
-		name = c2
-	}
-	return name, nil
+	return c2
 }
 
 // mythicCompose returns the compose manager and local path for the Mythic

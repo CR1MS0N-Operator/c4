@@ -19,18 +19,15 @@ var deployCmd = &cobra.Command{
 		c2 := args[0]
 		switch c2 {
 		case "mythic":
-			return deployMythic(cmd, c2)
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return deployMythic(mythicProject(nameFlag, c2))
 		default:
 			return deployExec(c2)
 		}
 	},
 }
 
-func deployMythic(cmd *cobra.Command, c2 string) error {
-	name, err := mythicProject(cmd, c2)
-	if err != nil {
-		return err
-	}
+func deployMythic(name string) error {
 	dm, localPath, err := mythicCompose()
 	if err != nil {
 		return err
