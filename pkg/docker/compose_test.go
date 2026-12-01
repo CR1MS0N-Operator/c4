@@ -84,3 +84,75 @@ func TestComposeFilesMissingDir(t *testing.T) {
 		t.Fatalf("ComposeFiles(empty dir) = %v", got)
 	}
 }
+
+// TestComposeFilesPrecedenceMatchesDocker pins the discovery order measured
+// against docker compose itself: within the legacy family .yml beats .yaml,
+// and override files prefer .yml within each family, modern before legacy.
+func TestComposeFilesPrecedenceMatchesDocker(t *testing.T) {
+	cases := []struct {
+		files        []string
+		wantBase     string
+		wantOverride string
+	}{
+		{[]string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}, "compose.yaml", ""},
+		{[]string{"compose.yml", "docker-compose.yaml"}, "compose.yml", ""},
+		{[]string{"docker-compose.yaml", "docker-compose.yml"}, "docker-compose.yml", ""},
+		{[]string{"compose.yaml", "compose.override.yaml", "compose.override.yml"}, "compose.yaml", "compose.override.yml"},
+		{[]string{"compose.yaml", "compose.override.yaml", "docker-compose.override.yml"}, "compose.yaml", "compose.override.yaml"},
+		{[]string{"docker-compose.yml", "docker-compose.override.yaml", "docker-compose.override.yml"}, "docker-compose.yml", "docker-compose.override.yml"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		for _, f := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte("services: {}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := ComposeFiles(dir)
+		if got[0] != filepath.Join(dir, c.wantBase) {
+			t.Errorf("%v: base = %s, want %s", c.files, filepath.Base(got[0]), c.wantBase)
+		}
+		var override string
+		if len(got) > 1 {
+			override = filepath.Base(got[1])
+		}
+		if override != c.wantOverride {
+			t.Errorf("%v: override = %q, want %q", c.files, override, c.wantOverride)
+		}
+	}
+}
+
+// TestRelativeMountTargetOverlap covers a relative data_dir compared with
+// docker's absolute mount sources: equal, parent and child mounts must all be
+// detected once the target is resolved from the working directory.
+func TestRelativeMountTargetOverlap(t *testing.T) {
+	wd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wd, "shared", "db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(wd)
+
+	target, err := resolveMountTarget("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realWd, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != filepath.Join(realWd, "shared") {
+		t.Fatalf("resolveMountTarget = %q, want absolute %q", target, filepath.Join(realWd, "shared"))
+	}
+	for _, src := range []string{
+		filepath.Join(realWd, "shared"),       // equal
+		filepath.Join(realWd, "shared", "db"), // child mount
+		realWd,                                // parent mount
+	} {
+		if !pathsOverlap(target, src) {
+			t.Errorf("pathsOverlap(%q, %q) = false, want true", target, src)
+		}
+	}
+	if pathsOverlap(target, filepath.Join(realWd, "shared-other")) {
+		t.Error("sibling with shared prefix wrongly treated as overlapping")
+	}
+}

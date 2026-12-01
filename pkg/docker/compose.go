@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,18 +26,34 @@ func NewComposeManager(socket string, composeDir string) *ComposeManager {
 	}
 }
 
-// normalizeSocket converts a bare socket path (e.g. "/var/run/docker.sock")
-// into a DOCKER_HOST URL. Values that already carry a scheme (unix://, tcp://,
-// ssh://, npipe://) are returned unchanged. A bare host:port is a TCP endpoint
-// (matching docker's own DOCKER_HOST parsing), not a unix path.
+// normalizeSocket converts a bare socket path into a DOCKER_HOST URL. Values
+// that already carry a scheme (unix://, tcp://, ssh://, npipe://) are returned
+// unchanged. Anything containing a path separator is a unix socket, absolute
+// or relative; a bare host:port (positive host-and-port syntax) is a TCP
+// endpoint; anything else is treated as a relative unix socket path.
 func normalizeSocket(socket string) string {
 	if socket == "" || strings.Contains(socket, "://") {
 		return socket
 	}
-	if strings.HasPrefix(socket, "/") || strings.HasPrefix(socket, ".") {
-		return "unix://" + socket
+	if !strings.Contains(socket, "/") && isHostPort(socket) {
+		return "tcp://" + socket
 	}
-	return "tcp://" + socket
+	return "unix://" + socket
+}
+
+// isHostPort reports whether s looks like host:port with a numeric port,
+// including bracketed IPv6 forms like [::1]:2375.
+func isHostPort(s string) bool {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *ComposeManager) env() []string {
@@ -74,19 +91,25 @@ func (m *ComposeManager) runDocker(ctx context.Context, args ...string) (string,
 
 // composeBaseNames are the compose file names docker compose discovers, in
 // priority order (compose.yaml first per the compose specification).
+// The ordering matches docker compose's own discovery, verified empirically
+// against compose v5: within the modern family .yaml wins, but within the
+// legacy family .yml wins.
 var composeBaseNames = []string{
 	"compose.yaml",
 	"compose.yml",
-	"docker-compose.yaml",
 	"docker-compose.yml",
+	"docker-compose.yaml",
 }
 
 // composeOverrideNames are the override file names, in priority order.
+// Override precedence also verified empirically: .yml wins within each
+// family, and the modern family wins over legacy regardless of which base
+// file is in use.
 var composeOverrideNames = []string{
-	"compose.override.yaml",
 	"compose.override.yml",
-	"docker-compose.override.yaml",
+	"compose.override.yaml",
 	"docker-compose.override.yml",
+	"docker-compose.override.yaml",
 }
 
 // ComposeFilePath resolves a local path to the base compose file. If
@@ -189,11 +212,18 @@ func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]
 	return ids, nil
 }
 
-// MountsInUse reports whether any running container currently bind-mounts
-// path or a path overlapping it (in either direction). Used before deleting
-// host-side data directories.
+// MountsInUse reports whether any container — running or stopped, since a
+// stopped container keeps its mount configuration and can be restarted —
+// bind-mounts path or a path overlapping it (in either direction). Used
+// before deleting host-side data directories. The path is resolved to an
+// absolute, symlink-evaluated form first because docker reports mount sources
+// as absolute paths; a resolution failure is an error so callers fail closed.
 func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, error) {
-	out, err := m.runDocker(ctx, "ps", "-q")
+	abs, err := resolveMountTarget(path)
+	if err != nil {
+		return false, err
+	}
+	out, err := m.runDocker(ctx, "ps", "-a", "-q")
 	if err != nil {
 		return false, err
 	}
@@ -211,18 +241,57 @@ func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	clean := filepath.Clean(path)
 	for _, line := range strings.Split(out, "\n") {
 		src := strings.TrimSpace(line)
 		if src == "" {
 			continue
 		}
 		src = filepath.Clean(src)
-		if src == clean || strings.HasPrefix(src, clean+string(os.PathSeparator)) || strings.HasPrefix(clean, src+string(os.PathSeparator)) {
+		if resolved, err := filepath.EvalSymlinks(src); err == nil {
+			src = resolved
+		}
+		if pathsOverlap(abs, src) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// resolveMountTarget turns a possibly relative path into the absolute,
+// symlink-evaluated form docker reports for mount sources.
+func resolveMountTarget(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q to an absolute path: %w", path, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	return abs, nil
+}
+
+// pathsOverlap reports whether two absolute, cleaned paths are equal or one
+// contains the other.
+func pathsOverlap(a, b string) bool {
+	sep := string(os.PathSeparator)
+	return a == b || strings.HasPrefix(b, a+sep) || strings.HasPrefix(a, b+sep)
+}
+
+// ProjectVolumes lists the names of docker volumes labeled as belonging to
+// the named compose project. Volumes survive down without -v, so a project
+// can have teardown work left even when no containers remain.
+func (m *ComposeManager) ProjectVolumes(ctx context.Context, name string) ([]string, error) {
+	out, err := m.runDocker(ctx, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+name)
+	if err != nil {
+		return nil, err
+	}
+	var vols []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			vols = append(vols, line)
+		}
+	}
+	return vols, nil
 }
 
 // Ps returns the process status for the named project.
