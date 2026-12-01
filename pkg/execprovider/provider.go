@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"gopkg.in/yaml.v3"
 )
@@ -31,6 +33,10 @@ type ExecConfig struct {
 	Health   HealthConfig `yaml:"health"`
 	LogPath  string       `yaml:"log_path"`
 	Timeout  int          `yaml:"timeout"` // seconds
+
+	// Path is the YAML file this config was loaded from; it locates the
+	// provider's pid and log state files. Not settable in YAML.
+	Path string `yaml:"-"`
 }
 
 // Provider implements provider.Provider by wrapping external commands.
@@ -74,6 +80,7 @@ func Load(path string) (*ExecConfig, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30
 	}
+	cfg.Path = path
 	return &cfg, nil
 }
 
@@ -130,39 +137,172 @@ func (p *Provider) Disconnect(_ context.Context) error {
 	return nil
 }
 
-// Deploy runs the start command with a timeout.
-func (p *Provider) Deploy(ctx context.Context) error {
-	timeout := time.Duration(p.cfg.Timeout) * time.Second
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+// stateDir returns the directory holding this provider's pid and default log
+// files: alongside its YAML config, or ~/.c4/providers when unknown.
+func (p *Provider) stateDir() (string, error) {
+	if p.cfg.Path != "" {
+		return filepath.Dir(p.cfg.Path), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("unable to determine home directory: %w", err)
+	}
+	return filepath.Join(home, ".c4", "providers"), nil
+}
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.StartCmd)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+func (p *Provider) pidPath() (string, error) {
+	dir, err := p.stateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, p.name+".pid"), nil
+}
 
-	if err := cmd.Run(); err != nil {
+func (p *Provider) logPath() (string, error) {
+	if p.cfg.LogPath != "" {
+		return config.ExpandPath(p.cfg.LogPath)
+	}
+	dir, err := p.stateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, p.name+".log"), nil
+}
+
+// earlyExitWindow is how long Deploy waits for the start command to exit
+// before declaring it successfully detached.
+const earlyExitWindow = 500 * time.Millisecond
+
+// Deploy starts the configured start command detached: it runs in its own
+// process group with output appended to the provider's log file, and its
+// process group id is recorded in a pid file so Destroy can kill the whole
+// group. The command is not tied to c4's lifetime or context.
+func (p *Provider) Deploy(_ context.Context) error {
+	if p.cfg.StartCmd == "" {
+		return fmt.Errorf("%s: start command is empty", p.name)
+	}
+
+	logPath, err := p.logPath()
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(logPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("%s: create log directory: %w", p.name, err)
+		}
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("%s: open log file %q: %w", p.name, logPath, err)
+	}
+	defer logFile.Close()
+
+	cmd := exec.Command("sh", "-c", p.cfg.StartCmd)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	detachCommand(cmd)
+
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%s start failed: %w", p.name, err)
+	}
+
+	// Reap the child whenever it exits so it never becomes a zombie, even
+	// when c4 outlives it (e.g. in tests).
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%s start command exited with error (see %s): %w", p.name, logPath, err)
+		}
+		// Exited cleanly within the window: the start command daemonized
+		// itself (e.g. systemctl start), so there is no process group to
+		// record; teardown is the stop command's job.
+		return nil
+	case <-time.After(earlyExitWindow):
+	}
+
+	pidPath, err := p.pidPath()
+	if err != nil {
+		return err
+	}
+	// With Setpgid the child's pid is also its process group id.
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+		return fmt.Errorf("%s: record pid file %q: %w", p.name, pidPath, err)
 	}
 	return nil
 }
 
-// Destroy runs the stop command with a timeout.
+// Destroy runs the configured stop command (the provider's own graceful
+// teardown) and then kills the whole process group recorded at deploy time,
+// so children of the start command cannot be orphaned.
 func (p *Provider) Destroy(ctx context.Context) error {
-	if p.cfg.StopCmd == "" {
-		return fmt.Errorf("%s: stop command is empty", p.name)
+	stopped := false
+
+	if p.cfg.StopCmd != "" {
+		timeout := time.Duration(p.cfg.Timeout) * time.Second
+		sctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		cmd := exec.CommandContext(sctx, "sh", "-c", p.cfg.StopCmd)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("%s stop failed: %w", p.name, err)
+		}
+		stopped = true
 	}
-	timeout := time.Duration(p.cfg.Timeout) * time.Second
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.StopCmd)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	pidPath, err := p.pidPath()
+	if err != nil {
+		return err
+	}
+	data, readErr := os.ReadFile(pidPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return fmt.Errorf("%s: read pid file: %w", p.name, readErr)
+	}
+	if readErr == nil {
+		if pgid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil {
+			p.killGroup(pgid)
+		}
+		if err := os.Remove(pidPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("%s: remove pid file: %w", p.name, err)
+		}
+		stopped = true
+	}
 
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s stop failed: %w", p.name, err)
+	if !stopped {
+		return fmt.Errorf("%s: nothing to destroy (no stop command configured and no running process recorded)", p.name)
 	}
 	return nil
+}
+
+// killGroup terminates the process group recorded at deploy time: SIGTERM,
+// a grace period, then SIGKILL. A stale pid file (group already gone) is not
+// an error.
+func (p *Provider) killGroup(pgid int) {
+	if !groupExists(pgid) {
+		return
+	}
+	_ = terminateGroup(pgid)
+
+	grace := time.Duration(p.cfg.Timeout) * time.Second
+	if grace > 5*time.Second {
+		grace = 5 * time.Second
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if !groupExists(pgid) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if groupExists(pgid) {
+		_ = killGroup(pgid)
+	}
 }
 
 // Health checks whether the C2 process is alive.
