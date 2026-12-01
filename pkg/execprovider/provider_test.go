@@ -2,6 +2,7 @@ package execprovider
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -496,6 +497,63 @@ func anyTokenCarrier(t *testing.T) bool {
 	return false
 }
 
+// probeScrubbingPremise verifies that this environment can produce a
+// genuinely untrackable process group at all: it launches the same
+// env-scrubbing chain the scrubbing tests use, with a probe token, and
+// reports whether the token is entirely gone once the chain settles. On a
+// system where a supervising shell always keeps the token alive the
+// scrubbing hazard cannot occur, so the tests that depend on it are skipped
+// rather than failed.
+func probeScrubbingPremise(t *testing.T) (holds bool, detail string) {
+	t.Helper()
+	token := "probe" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	cmd := exec.Command("sh", "-c", "exec env -i sleep 36")
+	cmd.Env = append(os.Environ(), tokenEnvVar+"="+token)
+	detachCommand(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("probe start: %v", err)
+	}
+	go func() { _ = cmd.Wait() }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		terminateGroup(cmd.Process.Pid)
+	}()
+	time.Sleep(1200 * time.Millisecond)
+	carriers := tokenCarriers(token)
+	if len(carriers) == 0 {
+		return true, ""
+	}
+	return false, strings.Join(carriers, "; ")
+}
+
+// tokenCarriers lists every live process carrying the given token in its
+// environment, as "pid=<pid> pgid=<pgid> argv=<argv>" descriptions.
+func tokenCarriers(token string) []string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return []string{"(cannot read /proc: " + err.Error() + ")"}
+	}
+	var out []string
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		for _, entry := range strings.Split(string(raw), "\x00") {
+			if strings.HasPrefix(entry, tokenEnvVar+"=") && (token == "" || entry == tokenEnvVar+"="+token) {
+				cmdline, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+				out = append(out, fmt.Sprintf("pid=%d pgid=%d argv=%q", pid, procPgid(pid), strings.TrimRight(string(cmdline), "\x00")))
+				break
+			}
+		}
+	}
+	return out
+}
+
 // TestDeployEnvScrubbingLauncherRolledBack covers a start command that execs
 // a replacement with a sanitized environment: the deploy token never reaches
 // the process group, so Deploy must kill the untrackable child and report
@@ -506,9 +564,14 @@ func TestDeployEnvScrubbingLauncherRolledBack(t *testing.T) {
 	// a distinctive duration makes the /proc scan exact and collision-free.
 	p := writeSvc(t, dir, "svc", "exec env -i sleep 31", "")
 
+	holds, detail := probeScrubbingPremise(t)
+	if !holds {
+		t.Skipf("environment keeps the deploy token alive through the scrubbing chain (carriers: %s); the untrackable-group hazard cannot occur here", detail)
+	}
+
 	err := p.Deploy(context.Background())
 	if err == nil {
-		t.Fatal("expected deploy failure for env-scrubbing launcher, got nil")
+		t.Fatalf("expected deploy failure for env-scrubbing launcher, got nil; token carriers now: %v", tokenCarriers(""))
 	}
 	if !strings.Contains(err.Error(), "scrubbed") {
 		t.Fatalf("error = %q, want mention of environment scrubbing", err)
@@ -548,10 +611,15 @@ func TestDeployEnvScrubbingWithStopCommandSucceeds(t *testing.T) {
 			}
 		}
 	}()
+	holds, detail := probeScrubbingPremise(t)
+	if !holds {
+		t.Skipf("environment keeps the deploy token alive through the scrubbing chain (carriers: %s); the untrackable-group hazard cannot occur here", detail)
+	}
+
 	if err := p.Deploy(context.Background()); err != nil {
 		t.Fatalf("Deploy with stop command should succeed: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "svc.pid")); !os.IsNotExist(statErr) {
-		t.Fatal("pid file written for an unverifiable group")
+		t.Fatalf("pid file written for an unverifiable group; token carriers now: %v", tokenCarriers(""))
 	}
 }

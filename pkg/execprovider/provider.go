@@ -175,6 +175,11 @@ func (p *Provider) logPath() (string, error) {
 // before declaring it successfully detached.
 const earlyExitWindow = 500 * time.Millisecond
 
+// execSettleWindow is how long Deploy waits before confirming a token match,
+// so a launching shell that is still exec'ing its real workload (possibly an
+// env-scrubbing replacement) cannot be mistaken for a verifiable group.
+const execSettleWindow = 500 * time.Millisecond
+
 // tokenEnvVar carries the random per-deploy identity token into the start
 // command's environment. Children inherit it, so any live process in the
 // recorded group provably belongs to the deploy that wrote the pid file —
@@ -344,11 +349,22 @@ func (p *Provider) Deploy(_ context.Context) error {
 	// Verify the teardown identity actually landed in the group before
 	// recording it: a launcher can exec a replacement with a scrubbed
 	// environment (env -i), and recording that group would be useless —
-	// Destroy would correctly refuse to signal it. When the identity cannot
-	// be verified and no stop command exists, roll back by killing the group
-	// right now: it was started moments ago and is still alive, so its pgid
-	// cannot have been recycled, making this the one safe unverified kill.
+	// Destroy would correctly refuse to signal it. The scan has to look at
+	// the settled group, not the transient one: before the start command
+	// finishes exec'ing its real workload, the launching shell itself still
+	// carries the token. A match is therefore confirmed once more after a
+	// settle window; a shell that was merely slow to exec disappears from
+	// the carrier set, while a persistent carrier (e.g. a supervising
+	// parent) genuinely anchors the group's identity.
+	// When the identity cannot be verified and no stop command exists, roll
+	// back by killing the group right now: it was started moments ago and is
+	// still alive, so its pgid cannot have been recycled, making this the
+	// one safe unverified kill.
 	match, verr := groupTokenMatch(childPgid, token)
+	if match && verr == nil {
+		time.Sleep(execSettleWindow)
+		match, verr = groupTokenMatch(childPgid, token)
+	}
 	if verr != nil || !match {
 		if p.cfg.StopCmd == "" {
 			p.killGroup(childPgid)
