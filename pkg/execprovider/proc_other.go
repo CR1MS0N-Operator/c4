@@ -3,6 +3,7 @@
 package execprovider
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 )
@@ -21,6 +22,13 @@ func killGroup(pgid int) error {
 func groupExists(pgid int) bool {
 	_, err := os.FindProcess(pgid)
 	return err == nil
+}
+
+// groupTokenMatch is unsupported on non-unix platforms: there is no portable
+// way to read another process's environment. Destroy treats the verification
+// error as fatal and leaves the group alone — fail closed by design.
+func groupTokenMatch(pgid int, token string) (bool, error) {
+	return false, fmt.Errorf("process group identity verification requires Linux (/proc)")
 }
 
 func killPID(pid int) error {

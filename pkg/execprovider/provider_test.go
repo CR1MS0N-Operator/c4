@@ -3,6 +3,7 @@ package execprovider
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -197,13 +198,9 @@ timeout: 5
 	}
 
 	pidPath := filepath.Join(dir, "svc.pid")
-	data, err := os.ReadFile(pidPath)
+	pgid, _, err := readPidFile(pidPath)
 	if err != nil {
-		t.Fatalf("pid file not written: %v", err)
-	}
-	pgid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		t.Fatalf("parse pid: %v", err)
+		t.Fatalf("parse pid file: %v", err)
 	}
 	if !groupExists(pgid) {
 		t.Fatal("process group not running after Deploy")
@@ -273,11 +270,10 @@ timeout: 5
 	if err := p.Deploy(context.Background()); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
-	pidData, err := os.ReadFile(filepath.Join(dir, "svc.pid"))
+	pgid, _, err := readPidFile(filepath.Join(dir, "svc.pid"))
 	if err != nil {
-		t.Fatalf("pid file: %v", err)
+		t.Fatalf("parse pid file: %v", err)
 	}
-	pgid, _ := strconv.Atoi(strings.TrimSpace(string(pidData)))
 
 	err = p.Destroy(context.Background())
 	if err == nil {
@@ -289,5 +285,163 @@ timeout: 5
 	}
 	if groupExists(pgid) {
 		t.Fatal("process group still alive after Destroy despite stop failure")
+	}
+}
+
+func writeSvc(t *testing.T, dir, name, start, stop string) *Provider {
+	t.Helper()
+	cfgPath := filepath.Join(dir, name+".yaml")
+	yaml := "type: exec\nname: \"" + name + "\"\nstart: \"" + start + "\"\ntimeout: 5\n"
+	if stop != "" {
+		yaml += "stop: \"" + stop + "\"\n"
+	}
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(*cfg)
+}
+
+func TestDeployRefusedWhileAlreadyRunning(t *testing.T) {
+	dir := t.TempDir()
+	p := writeSvc(t, dir, "svc", "sleep 30", "")
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("first Deploy: %v", err)
+	}
+	defer func() { _ = p.Destroy(context.Background()) }()
+
+	err := p.Deploy(context.Background())
+	if err == nil {
+		t.Fatal("second Deploy succeeded while first instance still running")
+	}
+	if !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("error = %q, want mention of already running", err)
+	}
+	// The original pid record must be intact — only one group is tracked.
+	if _, _, err := readPidFile(filepath.Join(dir, "svc.pid")); err != nil {
+		t.Fatalf("pid file corrupted by refused deploy: %v", err)
+	}
+}
+
+// TestDeployTracksBackgroundingLauncher covers a start command that
+// backgrounds a child and exits cleanly within the early-exit window: the
+// child inherits the process group, so the group must still be recorded and
+// teardown must kill it.
+func TestDeployTracksBackgroundingLauncher(t *testing.T) {
+	dir := t.TempDir()
+	p := writeSvc(t, dir, "svc", "sleep 30 &", "")
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	pgid, _, err := readPidFile(filepath.Join(dir, "svc.pid"))
+	if err != nil {
+		t.Fatalf("pid file not written for backgrounding launcher: %v", err)
+	}
+	if !groupExists(pgid) {
+		t.Fatal("backgrounded child not running after Deploy")
+	}
+	if err := p.Destroy(context.Background()); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for groupExists(pgid) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if groupExists(pgid) {
+		t.Fatal("backgrounded child still alive after Destroy")
+	}
+}
+
+// TestDeployErrorsWhenLauncherDaemonizesWithoutStop covers a start command
+// that fully exits leaving nothing in its group, with no stop command:
+// teardown would be impossible, so Deploy must report it.
+func TestDeployErrorsWhenLauncherDaemonizesWithoutStop(t *testing.T) {
+	dir := t.TempDir()
+	p := writeSvc(t, dir, "svc", "true", "")
+	if err := p.Deploy(context.Background()); err == nil {
+		t.Fatal("expected error when nothing is trackable and no stop command, got nil")
+	}
+}
+
+// TestDestroyLeavesUnverifiedGroupAlone simulates pid reuse: the pid file
+// points at a process group that does not carry this deploy's token. Destroy
+// must refuse to signal it and keep the record.
+func TestDestroyLeavesUnverifiedGroupAlone(t *testing.T) {
+	dir := t.TempDir()
+	p := writeSvc(t, dir, "svc", "sleep 30", "")
+
+	// An unrelated process group run by someone else.
+	foreign := exec.Command("sh", "-c", "sleep 60")
+	detachCommand(foreign)
+	if err := foreign.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = foreign.Process.Kill()
+		_ = foreign.Wait()
+	}()
+	foreignPgid := foreign.Process.Pid
+
+	// Record the foreign pgid with a token that matches nothing in it.
+	pidPath := filepath.Join(dir, "svc.pid")
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(foreignPgid)+" deadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := p.Destroy(context.Background())
+	if err == nil {
+		t.Fatal("expected refusal error for unverifiable group, got nil")
+	}
+	if !groupExists(foreignPgid) {
+		t.Fatal("foreign process group was signalled despite failed identity verification")
+	}
+	if _, statErr := os.Stat(pidPath); statErr != nil {
+		t.Fatal("pid file removed even though the group was left running")
+	}
+}
+
+// TestDeployKillsStartedProcessWhenPidWriteFails covers the case where the
+// process starts but its pid file cannot be recorded: Deploy must kill the
+// process rather than leave it running untracked.
+func TestDeployKillsStartedProcessWhenPidWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod-based read-only dir is ineffective as root")
+	}
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(stateDir, "svc.yaml")
+	logPath := filepath.Join(dir, "svc.log")
+	if err := os.WriteFile(cfgPath, []byte("type: exec\nname: \"svc\"\nstart: \"sleep 30\"\ntimeout: 5\nlog_path: \""+logPath+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(*cfg)
+
+	// The pid file lands beside the YAML; make that directory unwritable
+	// after the log file (elsewhere) can still be opened.
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(stateDir, 0o700) }()
+
+	err = p.Deploy(context.Background())
+	if err == nil {
+		t.Fatal("expected pid-write failure, got nil")
+	}
+	// Give the kill a moment, then confirm no sleep process survived: the
+	// group id is unknown here, so check for any stray sleep processes
+	// started by this test via pgrep on the exact command.
+	out, _ := exec.Command("sh", "-c", "pgrep -f '^sleep 30' || true").Output()
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("started process survived pid-write failure: %s", out)
 	}
 }

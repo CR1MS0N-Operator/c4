@@ -4,6 +4,8 @@ package execprovider
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -173,13 +175,112 @@ func (p *Provider) logPath() (string, error) {
 // before declaring it successfully detached.
 const earlyExitWindow = 500 * time.Millisecond
 
+// tokenEnvVar carries the random per-deploy identity token into the start
+// command's environment. Children inherit it, so any live process in the
+// recorded group provably belongs to the deploy that wrote the pid file —
+// a recycled process group id cannot reproduce it.
+const tokenEnvVar = "C4_DEPLOY_TOKEN"
+
+func newToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// readPidFile parses the pid file into its process group id and identity
+// token. os.IsNotExist errors propagate unchanged; a malformed file is an
+// error rather than a silent skip, since it is the only teardown record.
+func readPidFile(path string) (pgid int, token string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, "", err
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		return 0, "", fmt.Errorf("malformed pid file %q: want \"<pgid> <token>\"", path)
+	}
+	pgid, convErr := strconv.Atoi(fields[0])
+	if convErr != nil || pgid <= 0 {
+		return 0, "", fmt.Errorf("malformed pid file %q: bad pgid", path)
+	}
+	return pgid, fields[1], nil
+}
+
+// verifyGroup reports whether the recorded process group is verifiably the
+// one this provider started: the group must exist and at least one member
+// must carry the deploy token in its environment. A group that exists but
+// fails verification is left untouched — its id may have been recycled by an
+// unrelated job.
+func verifyGroup(pgid int, token string) (owned bool, gone bool, err error) {
+	if !groupExists(pgid) {
+		return false, true, nil
+	}
+	match, err := groupTokenMatch(pgid, token)
+	if err != nil {
+		return false, false, err
+	}
+	return match, false, nil
+}
+
+// trackedGroup inspects the pid file and classifies the recorded group as
+// live-and-verified, stale (group gone), or unverifiable.
+func (p *Provider) trackedGroup() (pgid int, state string, err error) {
+	pidPath, err := p.pidPath()
+	if err != nil {
+		return 0, "", err
+	}
+	pgid, token, err := readPidFile(pidPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, "absent", nil
+		}
+		return 0, "", err
+	}
+	owned, gone, err := verifyGroup(pgid, token)
+	if err != nil {
+		return 0, "", fmt.Errorf("%s: verify process group %d: %w", p.name, pgid, err)
+	}
+	switch {
+	case gone:
+		return pgid, "stale", nil
+	case owned:
+		return pgid, "live", nil
+	default:
+		return pgid, "unverifiable", nil
+	}
+}
+
 // Deploy starts the configured start command detached: it runs in its own
 // process group with output appended to the provider's log file, and its
-// process group id is recorded in a pid file so Destroy can kill the whole
-// group. The command is not tied to c4's lifetime or context.
+// process group id plus a random identity token are recorded in a pid file
+// so Destroy can kill the whole group — and only that group. The command is
+// not tied to c4's lifetime or context. A second Deploy while a verified
+// tracked group is still running is refused rather than overwriting the only
+// teardown record.
 func (p *Provider) Deploy(_ context.Context) error {
 	if p.cfg.StartCmd == "" {
 		return fmt.Errorf("%s: start command is empty", p.name)
+	}
+
+	pidPath, err := p.pidPath()
+	if err != nil {
+		return err
+	}
+	pgid, state, err := p.trackedGroup()
+	if err != nil {
+		return err
+	}
+	switch state {
+	case "live":
+		return fmt.Errorf("%s: already running (process group %d); destroy it first", p.name, pgid)
+	case "unverifiable":
+		return fmt.Errorf("%s: pid file records process group %d but its identity cannot be verified; refusing to overwrite the record — investigate manually", p.name, pgid)
+	case "stale":
+		if err := os.Remove(pidPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("%s: remove stale pid file: %w", p.name, err)
+		}
 	}
 
 	logPath, err := p.logPath()
@@ -197,10 +298,16 @@ func (p *Provider) Deploy(_ context.Context) error {
 	}
 	defer logFile.Close()
 
+	token, err := newToken()
+	if err != nil {
+		return fmt.Errorf("%s: generate deploy token: %w", p.name, err)
+	}
+
 	cmd := exec.Command("sh", "-c", p.cfg.StartCmd)
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.Env = append(os.Environ(), tokenEnvVar+"="+token)
 	detachCommand(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -212,32 +319,43 @@ func (p *Provider) Deploy(_ context.Context) error {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
+	// With Setpgid the child's pid is also its process group id.
+	childPgid := cmd.Process.Pid
+
 	select {
 	case err := <-done:
 		if err != nil {
 			return fmt.Errorf("%s start command exited with error (see %s): %w", p.name, logPath, err)
 		}
-		// Exited cleanly within the window: the start command daemonized
-		// itself (e.g. systemctl start), so there is no process group to
-		// record; teardown is the stop command's job.
-		return nil
+		// The shell exited cleanly within the window. That is not proof the
+		// group is gone: a launcher that backgrounds a child leaves it running
+		// in the same group, and teardown must still find it. Only when the
+		// group is truly empty did the command daemonize itself away (e.g.
+		// systemctl start), leaving teardown to the stop command.
+		if !groupExists(childPgid) {
+			if p.cfg.StopCmd == "" {
+				return fmt.Errorf("%s: start command exited immediately leaving no trackable process group and no stop command is configured; teardown would be impossible", p.name)
+			}
+			return nil
+		}
 	case <-time.After(earlyExitWindow):
 	}
 
-	pidPath, err := p.pidPath()
-	if err != nil {
-		return err
-	}
-	// With Setpgid the child's pid is also its process group id.
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
-		return fmt.Errorf("%s: record pid file %q: %w", p.name, pidPath, err)
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", childPgid, token)), 0o600); err != nil {
+		// The process is already running; failing to record it would leave it
+		// untracked forever, so tear it down before reporting the failure.
+		p.killGroup(childPgid)
+		return fmt.Errorf("%s: record pid file %q (started process was killed): %w", p.name, pidPath, err)
 	}
 	return nil
 }
 
 // Destroy runs the configured stop command (the provider's own graceful
 // teardown) and then kills the whole process group recorded at deploy time,
-// so children of the start command cannot be orphaned.
+// so children of the start command cannot be orphaned. The recorded group is
+// only signalled after its identity is verified against the deploy token: a
+// group whose id was recycled by an unrelated job is left alone and reported
+// instead of signalled.
 func (p *Provider) Destroy(ctx context.Context) error {
 	stopped := false
 	var stopErr error
@@ -264,18 +382,28 @@ func (p *Provider) Destroy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	data, readErr := os.ReadFile(pidPath)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return fmt.Errorf("%s: read pid file: %w", p.name, readErr)
-	}
-	if readErr == nil {
-		if pgid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil {
+	pgid, token, readErr := readPidFile(pidPath)
+	switch {
+	case readErr == nil:
+		owned, gone, verr := verifyGroup(pgid, token)
+		switch {
+		case verr != nil:
+			return fmt.Errorf("%s: verify process group %d: %w", p.name, pgid, verr)
+		case gone:
+			// Group already gone; just clear the stale record.
+		case owned:
 			p.killGroup(pgid)
+		default:
+			return fmt.Errorf("%s: process group %d exists but does not carry this deploy's identity token — it may be an unrelated job reusing the id; leaving it running and keeping %s for investigation", p.name, pgid, pidPath)
 		}
 		if err := os.Remove(pidPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("%s: remove pid file: %w", p.name, err)
 		}
 		stopped = true
+	case os.IsNotExist(readErr):
+		// No recorded process: nothing further to clean up.
+	default:
+		return fmt.Errorf("%s: %w", p.name, readErr)
 	}
 
 	if stopErr != nil {
@@ -288,11 +416,9 @@ func (p *Provider) Destroy(ctx context.Context) error {
 }
 
 // killGroup terminates the process group recorded at deploy time: SIGTERM,
-// a grace period, then SIGKILL. A stale pid file (group already gone) is not
-// an error. The pid file stores only the pgid; if the group exited and its id
-// was recycled by an unrelated process group, that group would be signalled —
-// accepted risk for a local operator tool, revisit if providers run untrusted
-// start commands.
+// a grace period, then SIGKILL. Callers must verify the group's identity
+// against the deploy token first (see verifyGroup); a group already gone is
+// not an error.
 func (p *Provider) killGroup(pgid int) {
 	if !groupExists(pgid) {
 		return
