@@ -341,6 +341,28 @@ func (p *Provider) Deploy(_ context.Context) error {
 	case <-time.After(earlyExitWindow):
 	}
 
+	// Verify the teardown identity actually landed in the group before
+	// recording it: a launcher can exec a replacement with a scrubbed
+	// environment (env -i), and recording that group would be useless —
+	// Destroy would correctly refuse to signal it. When the identity cannot
+	// be verified and no stop command exists, roll back by killing the group
+	// right now: it was started moments ago and is still alive, so its pgid
+	// cannot have been recycled, making this the one safe unverified kill.
+	match, verr := groupTokenMatch(childPgid, token)
+	if verr != nil || !match {
+		if p.cfg.StopCmd == "" {
+			p.killGroup(childPgid)
+			if verr != nil {
+				return fmt.Errorf("%s: cannot verify process group identity (%v) and no stop command is configured; the started process was killed", p.name, verr)
+			}
+			return fmt.Errorf("%s: start command scrubbed its environment (deploy token missing from the process group) and no stop command is configured; the started process was killed — teardown would have been impossible", p.name)
+		}
+		// A stop command is the configured teardown path, so success stands;
+		// recording an unverifiable group would only make Destroy fail closed
+		// after the stop command already ran.
+		return nil
+	}
+
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", childPgid, token)), 0o600); err != nil {
 		// The process is already running; failing to record it would leave it
 		// untracked forever, so tear it down before reporting the failure.

@@ -437,11 +437,121 @@ func TestDeployKillsStartedProcessWhenPidWriteFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected pid-write failure, got nil")
 	}
-	// Give the kill a moment, then confirm no sleep process survived: the
-	// group id is unknown here, so check for any stray sleep processes
-	// started by this test via pgrep on the exact command.
-	out, _ := exec.Command("sh", "-c", "pgrep -f '^sleep 30' || true").Output()
-	if strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("started process survived pid-write failure: %s", out)
+	// The group id is unknown here, so scan /proc for any survivor carrying
+	// a deploy token: tests run serially and prior tests destroy their
+	// groups, so any hit is this test's leaked child. Unlike a host-wide
+	// pgrep, this cannot confuse unrelated sleep processes with our own.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !anyTokenCarrier(t) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("started process survived pid-write failure")
+}
+
+// procCmdlineExists reports whether any live process's argv matches the given
+// NUL-joined form exactly (e.g. "sleep\x0031" for `sleep 31`).
+func procCmdlineExists(argv string) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		if strings.TrimRight(string(raw), "\x00") == argv {
+			return true
+		}
+	}
+	return false
+}
+
+// anyTokenCarrier reports whether any live process carries a C4 deploy token
+// in its environment.
+func anyTokenCarrier(t *testing.T) bool {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Skipf("cannot scan /proc: %v", err)
+	}
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		env, err := os.ReadFile(filepath.Join("/proc", e.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(env), tokenEnvVar+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDeployEnvScrubbingLauncherRolledBack covers a start command that execs
+// a replacement with a sanitized environment: the deploy token never reaches
+// the process group, so Deploy must kill the untrackable child and report
+// failure instead of recording a group Destroy could never signal.
+func TestDeployEnvScrubbingLauncherRolledBack(t *testing.T) {
+	dir := t.TempDir()
+	// The exec'd replacement's argv is just "sleep 31" (env drops itself), so
+	// a distinctive duration makes the /proc scan exact and collision-free.
+	p := writeSvc(t, dir, "svc", "exec env -i sleep 31", "")
+
+	err := p.Deploy(context.Background())
+	if err == nil {
+		t.Fatal("expected deploy failure for env-scrubbing launcher, got nil")
+	}
+	if !strings.Contains(err.Error(), "scrubbed") {
+		t.Fatalf("error = %q, want mention of environment scrubbing", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "svc.pid")); !os.IsNotExist(statErr) {
+		t.Fatal("pid file written for an unverifiable group")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for procCmdlineExists("sleep\x0031") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if procCmdlineExists("sleep\x0031") {
+		t.Fatal("scrubbed child survived rollback")
+	}
+}
+
+// TestDeployEnvScrubbingWithStopCommandSucceeds covers the same launcher with
+// a configured stop command: teardown is the stop command's job, so Deploy
+// succeeds but records no unverifiable pid file.
+func TestDeployEnvScrubbingWithStopCommandSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	p := writeSvc(t, dir, "svc", "exec env -i sleep 32", "true")
+	defer func() {
+		// best-effort cleanup of the scrubbed sleep (argv is just "sleep 32")
+		entries, _ := os.ReadDir("/proc")
+		for _, en := range entries {
+			raw, err := os.ReadFile(filepath.Join("/proc", en.Name(), "cmdline"))
+			if err != nil {
+				continue
+			}
+			if strings.TrimRight(string(raw), "\x00") == "sleep\x0032" {
+				if pid, err := strconv.Atoi(en.Name()); err == nil {
+					if proc, err := os.FindProcess(pid); err == nil {
+						_ = proc.Kill()
+					}
+				}
+			}
+		}
+	}()
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy with stop command should succeed: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "svc.pid")); !os.IsNotExist(statErr) {
+		t.Fatal("pid file written for an unverifiable group")
 	}
 }
