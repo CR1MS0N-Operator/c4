@@ -8,11 +8,10 @@ type Type string
 
 // Provider type constants.
 const (
-	TypeMythic  Type = "Mythic"
-	TypeSliver  Type = "Sliver"
-	TypeHavoc   Type = "Havoc"
-	TypeExec    Type = "Exec"
-	TypeUnknown Type = "Unknown"
+	TypeMythic Type = "Mythic"
+	TypeSliver Type = "Sliver"
+	TypeHavoc  Type = "Havoc"
+	TypeExec   Type = "Exec"
 )
 
 // Status represents the lifecycle state of a C2 instance.
@@ -20,12 +19,8 @@ type Status string
 
 // Status constants.
 const (
-	StatusUnknown   Status = "Unknown"
-	StatusDeploying Status = "Deploying"
-	StatusRunning   Status = "Running"
-	StatusStopped   Status = "Stopped"
-	StatusFailed    Status = "Failed"
-	StatusDestroyed Status = "Destroyed"
+	StatusRunning Status = "Running"
+	StatusStopped Status = "Stopped"
 )
 
 // HealthCheckResult represents the outcome of a provider health check.
@@ -34,6 +29,7 @@ type HealthCheckResult struct {
 	Message   string    `json:"message,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
 }
+
 // Listener represents a C2 listener.
 type Listener struct {
 	ID       string `json:"id"`
