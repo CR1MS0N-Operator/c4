@@ -1,0 +1,5 @@
+{
+  "fail_on": "low",
+  "scan_docs": false,
+  "scan_tests": false
+}
