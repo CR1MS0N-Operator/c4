@@ -38,7 +38,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - Exec-provider process groups are signalled only after a random per-deploy token is verified through `/proc`, preventing a recycled process group id from being killed
 - Mythic data deletion is separately confirmed even with `--force` and is blocked when any running or stopped container still mounts the configured data directory
 - The Mythic Compose template requires explicit `MYTHIC_ADMIN_PASSWORD`, `MYTHIC_POSTGRES_PASSWORD`, and `MYTHIC_RABBITMQ_PASSWORD` values; its PostgreSQL and RabbitMQ image references are pinned by digest
-- Shared workflow references are pinned to commit SHAs, CI declares `contents: read`, the Go toolchain comes from `go.mod`, and govulncheck is version-pinned
+- Shared workflow references are pinned to commit SHAs, CI declares `contents: read`, the Go toolchain comes from `go.mod` at patched Go 1.26.11 or newer, and govulncheck is version-pinned
 
 ### Fixed
 - `c4 config set` keeps the other keys in `c4.toml` instead of rewriting the file with only the key being set
