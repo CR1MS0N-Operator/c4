@@ -1,12 +1,12 @@
 # Contributing to C4
 
-Thanks for contributing. C4 is the **C2 Control Center** of the CR1MS0N continuous adversarial validation platform — a Go CLI that deploys, manages, and tears down Mythic and other C2 frameworks via Docker Compose and a Hasura GraphQL backend.
+Thanks for contributing. C4 is the **C2 Control Center** of the CR1MS0N continuous adversarial validation platform — a Go CLI that manages an existing Mythic Docker Compose deployment, queries Mythic through its Hasura GraphQL backend, detects Sliver/Havoc/custom C2 installations, and wraps those non-Mythic tools in generic exec providers. Dedicated Sliver/Havoc providers are not implemented.
 
 ## Prerequisites
 
-- **Go 1.26+** (go.mod targets 1.26)
-- Docker Engine 24+ with Docker Compose v2
-- A Hasura GraphQL endpoint for full lifecycle testing (optional for build/vet)
+- The Go toolchain required by [go.mod](go.mod)
+- Docker Engine 24+ with Docker Compose v2 for Mythic lifecycle work
+- A Mythic Hasura GraphQL endpoint for API-command testing (optional for build/vet)
 
 ## Development setup
 
@@ -16,7 +16,7 @@ git clone https://github.com/CR1MS0N-Operator/c4.git
 cd c4
 
 # Build the CLI
-go build ./cmd/c4/
+go build -o c4 .
 
 # Vet + test
 go vet ./...
@@ -28,8 +28,11 @@ The module path is `github.com/CR1MS0N-Operator/c4`.
 ## Building and testing
 
 ```bash
-# Build
+# Compile all packages
 go build ./...
+
+# Build the CLI binary used by the smoke run
+go build -o c4 .
 
 # Vet
 go vet ./...
@@ -37,22 +40,24 @@ go vet ./...
 # Test
 go test ./...
 
-# Smoke run (requires Docker)
-./c4 init
+# Smoke run (no Mythic required)
+./c4 --help
 ./c4 detect
-./c4 deploy mythic
-./c4 status
-./c4 destroy mythic
+./c4 detect --json
+
+# Mythic API checks (require a configured Mythic endpoint)
+./c4 status mythic
+./c4 listener list
 ```
 
-Run `go vet ./... && go test ./...` before every commit.
+Run `go vet ./... && go test ./...` before every commit. The current CI workflow checks gofmt, builds, vets, runs `go test -race ./...`, and runs govulncheck.
 
 ## Code style
 
 - `gofmt`/`gofumpt` clean, `go vet` clean — no lint suppressions without a comment.
 - Errors are values: wrap with `fmt.Errorf("...: %w", err)`; never swallow errors silently.
-- New C2 backends plug in via `pkg/provider` — don't touch the CLI to add a provider.
-- All C2 instances are rendered from Go templates in `resources/compose`; never hand-edit generated Compose files.
+- New native C2 backends implement `pkg/provider` and need explicit CLI wiring; generic command-backed tools can use exec-provider YAML without code changes.
+- Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`. `resources/compose` is a template asset and is not rendered by the current deploy path.
 - Config lives in `pkg/config`; defaults are written to `~/.c4/c4.toml` by `c4 init`.
 
 ## Commit conventions
@@ -107,7 +112,7 @@ Full runbook: [WORKTREES.md](WORKTREES.md).
 - **Do not destroy** live C2 instances without explicit operator confirmation.
 - **Do not modify** `resources/compose/` templates without updating provider tests.
 - **Do not commit** secrets, API tokens, or live C2 configuration.
-- **Do not commit** default passwords — the Compose templates contain placeholders; override them via environment variables or the C4 config at deploy time.
+- **Do not commit** default passwords — the Compose template requires explicit password environment variables and has no usable credential defaults.
 - **Documentation-only changes** stay documentation-only.
 
 ## Reporting issues

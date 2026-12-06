@@ -6,55 +6,70 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 
 ### Added
 - CONTRIBUTING.md, CHANGELOG.md, and root SECURITY.md for cross-repo consistency
-- Deployment warning in `resources/compose/mythic.tmpl.yml` — change default passwords before deployment
-- ARCHITECTURE.md — package layout, provider abstraction, and data flow; linked from README
+- ARCHITECTURE.md — package layout, provider boundary, runtime flow diagram, and trust boundaries; linked from README
 - WORKTREES.md — dispatch isolation runbook for treehouse worktrees (branch-before-commit, commit-in-worktree, reachability check)
 - `treehouse.toml` — explicit worktree pool config (`root`, `max_trees`, `base_branch = "main"`)
+- Weekly Dependabot coverage for Go modules and GitHub Actions, plus gofmt, race-test, and govulncheck CI gates
+- Mythic teardown: `c4 destroy mythic` removes the Compose project and non-external volumes, including retired project-labeled volumes, then offers a guarded data-directory purge
+- Exec-provider lifecycle state: detached process groups, per-provider logs, and Linux token-verified process-group teardown
 
 ### Changed
-- Go and License badges switched to `flat-square` style
+- Mythic `deploy`, `start`, `stop`, and `destroy` now share `--name` handling for the Compose project
+- `c4 stop mythic` now uses `docker compose stop`, keeping containers, volumes, and data; `destroy` is the full teardown path
+- Exec-provider `deploy` now detaches the start command instead of running it in the foreground, and `destroy` combines the configured stop command with verified process-group cleanup
+- Config loading expands leading `~` path values, and the generated Docker socket default is the valid `unix:///var/run/docker.sock`
+- README and operator documentation reorganized around the current Mythic + exec-provider scope
+- Documentation synchronized with current CLI behavior: corrected build commands, configuration-key behavior, non-Mythic C2 support, exec-provider schema, lifecycle semantics, branch-protection check names, the architecture diagram, and the duplicate security policy copy
+- `golang.org/x` dependencies were bumped, and the `actions/checkout` and `actions/setup-go` workflow references are pinned to commit SHAs
+
+### Removed
+- The unused `pkg/template` rendering helper; `resources/compose/mythic.tmpl.yml` remains a template asset outside the current CLI deploy path
 
 ### Security
-- Mythic connections now verify the server's TLS certificate instead of accepting any certificate. Mythic ships a self-signed certificate, so set `cert_fingerprint` or `ca_file` under `[mythic]` (or `insecure_skip_verify = true` to opt out) — see README "Mythic TLS"
+- Mythic connections now verify the server's TLS certificate instead of accepting any certificate. Mythic ships a self-signed certificate, so set `cert_fingerprint` or `ca_file` under `[mythic]` (or `insecure_skip_verify = true` to opt out) — see [Mythic TLS](docs/USAGE.md#mythic-tls)
 - Removed the silent plain-HTTP retry on `server_port`. The retry is now opt-in (`server_port_fallback = true`), uses the same scheme and TLS settings as `api_port`, and prints a warning
 - The GraphQL client no longer follows redirects to another origin, so `x-hasura-admin-secret` is never forwarded
 - `c4 listener start` sends the listener name to Hasura as a GraphQL variable instead of formatting it into the query and mutation text, so a crafted name can no longer inject admin mutations
-- `c4.toml` is always written with mode `0600` (`c4 config set` and `config.Save` used `0644`), an existing file is tightened on rewrite, and C4 creates `~/.c4` and `~/.c4/providers` with mode `0700`
-- `c4 config set` no longer takes a value on the command line for keys containing `secret`: omit the value to be prompted without echo, or pass `-` to read it from stdin. The value is not printed back
+- Listener, callback, payload, and status tables strip terminal control characters from provider-reported strings before printing them
+- `c4.toml` is always written with mode `0600` (`c4 config set` and the former `config.Save` used `0644`), an existing file is tightened on rewrite, and C4 creates `~/.c4` and `~/.c4/providers` with mode `0700`
+- Config writes use a temporary file and rename where possible, follow symlinks to their target, refuse non-regular files, and use a guarded in-place fallback when the target requires it
+- `c4 config set` no longer takes a value on the command line for keys containing `secret`: omit the value to be prompted without echo on Linux, or pass `-` to read it from stdin. The value is not printed back, and terminal echo is restored if the prompt is interrupted
+- Exec-provider process groups are signalled only after a random per-deploy token is verified through `/proc`, preventing a recycled process group id from being killed
+- Mythic data deletion is separately confirmed even with `--force` and is blocked when any running or stopped container still mounts the configured data directory
+- The Mythic Compose template requires explicit `MYTHIC_ADMIN_PASSWORD`, `MYTHIC_POSTGRES_PASSWORD`, and `MYTHIC_RABBITMQ_PASSWORD` values; its PostgreSQL and RabbitMQ image references are pinned by digest
 
 ### Fixed
 - `c4 config set` keeps the other keys in `c4.toml` instead of rewriting the file with only the key being set
 - `c4 detect` now returns an empty result set instead of nil — `c4 detect --json` emits `[]` rather than `null` when nothing is found
+- Docker endpoint normalization handles Unix socket paths and TCP hostnames, Compose file discovery includes the standard file names and override files, and `stop`/`destroy` fail when the requested Compose project does not exist
+- Corrected stale documentation that described template-rendered Compose deployment, missing Mythic teardown, foreground-only exec providers, nonexistent build/package paths, and unavailable CI checks
+
+## 2026-08-11 → 2026-08-22 — Documentation
+
+- README overhaul with architecture and ecosystem links
+- MIT LICENSE and security policy added (`c88032e`)
+- `.gitignore` updated for build artifacts and `graphify-out/`
+- Final pre-wipe documentation sync (S216)
 
 ## [0.1.0] — 2026-07-26
 
-First tagged release. C2 Control Center for the CR1MS0N platform — deploy, manage, and destroy Mythic C2 instances from one CLI.
+Initial 0.1.0 version line. C2 Control Center for the CR1MS0N platform — manage a Mythic instance and generic exec providers from one CLI.
 
 ### Added
 - Listener management — List, Start, Stop via Mythic API (`9584666`)
 - Callback and payload listing via Mythic API (`87eeb6e`)
 - Exec provider for custom C2s + `c4 detect` host auto-detection (`9af4aea`, `3517734`)
-- Compose-native orchestration: instances rendered from Go templates in `resources/compose` and driven through the `docker compose` CLI
+- Docker Compose CLI orchestration against the existing Mythic Compose project; `resources/compose/mythic.tmpl.yml` was added as a template asset but not wired into the deploy path
 - TOML configuration with safe defaults at `~/.c4/c4.toml` (`c4 init`)
 - JSON log output and verbose/debug logging for automation and CI
-- README with install and usage (`fd0bef5`)
-- Hasura secret override path documented (`e91ceec`)
+- README with install and usage (`e0179e1`)
 
 ### Changed
 - Migrated module path to `github.com/CR1MS0N-Operator/c4` (`e6d5b8d`)
-- Bumped version from dev to v0.1.0 (`7237830`)
+- Bumped version from dev to v0.1.0 (`6f932f3`)
 
 ### Fixed
-- Removed tracked `c4` binary, added to `.gitignore` (`d6745ed`)
-
-### Security
-- Added MIT LICENSE and `.github/SECURITY.md` security policy (`6178773`)
-
-## 2026-08-11 → 2026-08-22 — Documentation & CI
-
-- README overhaul with architecture diagram, command reference, and ecosystem links
-- `.gitignore` updated for build artifacts and `graphify-out/`
-- Final pre-wipe documentation sync (S216)
+- Removed tracked `c4` binary, added to `.gitignore` (`e431f20`)
 
 ---
 

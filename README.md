@@ -8,7 +8,7 @@
 
 **One interface for C2 infrastructure in adversary-emulation environments.**
 
-C4 is a Go CLI for managing C2 infrastructure through Docker Compose and provider APIs such as Mythic GraphQL. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
+C4 is a Go CLI for operating C2 infrastructure: native Mythic lifecycle and GraphQL API operations, native AdaptixC2 Compose lifecycle operations, plus operator-configured generic exec-provider wrappers for other frameworks such as Sliver, Havoc, or custom tooling. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
 
 `Go` `Docker Compose` `GraphQL`
 
@@ -26,9 +26,19 @@ Inspect Mythic listeners, callbacks, and payloads through its GraphQL API. Disco
 
 ### 03 / Keep it scriptable
 
-TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. Command results retain their own output formats; `--json` is a logging flag, not a universal JSON response mode.
+TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. The global `--json` flag formats logs rather than command results; `c4 detect --json` is the command-specific exception that prints detection results as JSON.
 
-**Current scope:** Mythic and AdaptixC2 lifecycle support plus generic exec providers are implemented; there is no dedicated Sliver provider. Adaptix support is lifecycle-only for now. `c4 destroy mythic` brings the Compose project down with its volumes and offers to purge the Mythic data directory. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+**Current scope:** Mythic API operations, Mythic and AdaptixC2 lifecycle support, and generic exec providers are implemented; there are no dedicated Sliver or Havoc providers. Adaptix support is lifecycle-only for now. `c4 destroy mythic` tears down the Compose project and non-external volumes, with a separately confirmed data-directory purge; `c4 stop mythic` stops containers while keeping them and their data. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+
+## C2 support today
+
+| Framework | Current support |
+| --- | --- |
+| **Mythic** | Native integration: Compose deploy/start/stop/destroy operations plus status checks, listener management, and callback/payload listing through the Hasura GraphQL API. |
+| **AdaptixC2** | Native lifecycle integration: build, deploy, start, stop, status, and destroy through the upstream Docker Compose checkout. No Adaptix API integration yet. |
+| **Sliver** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Sliver API integration. |
+| **Havoc** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Havoc API integration. |
+| **Other/custom C2** | Generic exec-provider YAML can run configured start/stop/health commands. Listener, callback, and payload operations remain Mythic-only. |
 
 ## Get started
 
@@ -40,7 +50,7 @@ c4 --help
 c4 init
 ```
 
-`c4 init` creates `~/.c4/c4.toml` and scans for installed frameworks; it does not install Mythic, clone AdaptixC2, or configure their credentials. Docker Engine with Compose v2 is required for Mythic and Adaptix lifecycle commands. Before connecting, set the Mythic path, endpoint, admin secret, and [TLS trust](docs/USAGE.md#mythic-tls) in the generated configuration; for Adaptix, set its source checkout path and review its profile credentials.
+`c4 init` creates `~/.c4/c4.toml` and scans for installed frameworks; it does not install Mythic, clone AdaptixC2, or configure their credentials. Docker Engine with Compose v2 is required for Mythic and Adaptix lifecycle commands. Before connecting, set the Mythic path, endpoint, admin secret, and [TLS trust](docs/USAGE.md#mythic-tls) in the generated configuration; for Adaptix, set its source checkout path and replace its sample profile credentials.
 
 Once configured, inspect your instance:
 
