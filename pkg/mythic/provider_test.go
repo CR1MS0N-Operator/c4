@@ -152,7 +152,7 @@ func TestHealthIgnoresStaleConnectProbe(t *testing.T) {
 	if err := p.Connect(context.Background()); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	p.connectProbe.Timestamp = time.Now().Add(-connectProbeFreshness - time.Millisecond)
+	p.connectProbe.Load().Timestamp = time.Now().Add(-connectProbeFreshness - time.Millisecond)
 
 	if _, err := p.Health(context.Background()); err != nil {
 		t.Fatalf("Health: %v", err)

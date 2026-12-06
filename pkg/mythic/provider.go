@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
@@ -22,7 +23,7 @@ type MythicProvider struct {
 	cfg          config.C2Config
 	client       *graphql.Client
 	docker       *docker.ComposeManager
-	connectProbe *provider.HealthCheckResult
+	connectProbe atomic.Pointer[provider.HealthCheckResult]
 }
 
 // NewMythicProvider creates a new Mythic provider instance.
@@ -73,7 +74,7 @@ func (p *MythicProvider) Connect(ctx context.Context) error {
 	client, probe, err := p.tryConnect(ctx, ep)
 	if err == nil {
 		p.client = client
-		p.connectProbe = probe
+		p.connectProbe.Store(probe)
 		return nil
 	}
 
@@ -85,7 +86,7 @@ func (p *MythicProvider) Connect(ctx context.Context) error {
 		fallbackClient, fallbackProbe, fbErr := p.tryConnect(ctx, fallbackEp)
 		if fbErr == nil {
 			p.client = fallbackClient
-			p.connectProbe = fallbackProbe
+			p.connectProbe.Store(fallbackProbe)
 			return nil
 		}
 		return fmt.Errorf("primary (%s): %w; fallback (%s): %w", ep, err, fallbackEp, fbErr)
@@ -132,7 +133,7 @@ func (p *MythicProvider) tryConnect(ctx context.Context, endpoint string) (*grap
 // Disconnect closes the connection to the Mythic server.
 func (p *MythicProvider) Disconnect(_ context.Context) error {
 	p.client = nil
-	p.connectProbe = nil
+	p.connectProbe.Store(nil)
 	return nil
 }
 
@@ -222,9 +223,8 @@ func (p *MythicProvider) Health(ctx context.Context) (*provider.HealthCheckResul
 		}, nil
 	}
 
-	if p.connectProbe != nil {
-		probe := *p.connectProbe
-		p.connectProbe = nil
+	if stored := p.connectProbe.Swap(nil); stored != nil {
+		probe := *stored
 		if time.Since(probe.Timestamp) <= connectProbeFreshness {
 			return &probe, nil
 		}
