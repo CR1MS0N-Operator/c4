@@ -46,6 +46,7 @@ type composeControl interface {
 	ProjectVolumes(ctx context.Context, name string) ([]string, error)
 	ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error)
 	ServiceVolumeSource(ctx context.Context, name, composeFile, service, target string) (string, error)
+	ContainerMountSource(ctx context.Context, containerID, target string) (string, error)
 	ProjectContainerStates(ctx context.Context, name string) ([]docker.ContainerState, error)
 }
 
@@ -509,11 +510,21 @@ func (p *AdaptixProvider) Address() string {
 // generated default when that effective mount cannot be resolved, because a
 // fallback would display coordinates for a profile Adaptix is not using.
 func (p *AdaptixProvider) RuntimeAddress(ctx context.Context) string {
-	path, err := p.runtime.ServiceVolumeSource(ctx, p.name, p.cfg.LocalPath, RuntimeService, runtimeProfileTarget)
+	states, err := p.runtime.ProjectContainerStates(ctx, p.name)
 	if err != nil {
 		return ""
 	}
-	return profileAddress(path)
+	for _, state := range states {
+		if state.Service != RuntimeService {
+			continue
+		}
+		path, err := p.runtime.ContainerMountSource(ctx, state.ID, runtimeProfileTarget)
+		if err != nil {
+			return ""
+		}
+		return profileAddress(path)
+	}
+	return ""
 }
 
 // Listeners is not implemented because c4 does not yet use the Adaptix

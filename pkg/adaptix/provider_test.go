@@ -32,6 +32,8 @@ type fakeCompose struct {
 	externalErr     error
 	volumeSource    string
 	volumeSourceErr error
+	mountSource     string
+	mountSourceErr  error
 
 	keepContainersAfterDown bool
 }
@@ -92,6 +94,17 @@ func (f *fakeCompose) ServiceVolumeSource(_ context.Context, name, composeFile, 
 		return f.volumeSource, nil
 	}
 	return filepath.Join(composeFile, "AdaptixServer", "server-dist", "profile.yaml"), nil
+}
+
+func (f *fakeCompose) ContainerMountSource(_ context.Context, containerID, target string) (string, error) {
+	f.calls = append(f.calls, "mount-source:"+containerID+":"+target)
+	if f.mountSourceErr != nil {
+		return "", f.mountSourceErr
+	}
+	if f.mountSource == "" {
+		return "", errors.New("mount not found")
+	}
+	return f.mountSource, nil
 }
 
 func (f *fakeCompose) ProjectContainerStates(_ context.Context, name string) ([]docker.ContainerState, error) {
@@ -649,10 +662,35 @@ func TestRuntimeAddressUsesOverriddenProfileMount(t *testing.T) {
 	if err := os.WriteFile(override, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 8443\n  password: \"override-password\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &fakeCompose{volumeSource: override}
+	runtime := &fakeCompose{
+		containerStates: []docker.ContainerState{{ID: "runtime-container", Service: RuntimeService}},
+		mountSource:     override,
+	}
 	p := testProvider(path, &fakeCompose{}, runtime)
 
 	if got := p.RuntimeAddress(context.Background()); got != "127.0.0.1:8443" {
 		t.Fatalf("RuntimeAddress = %q, want overridden mount", got)
+	}
+}
+
+func TestRuntimeAddressUsesRunningContainerMountNotStagedComposeChange(t *testing.T) {
+	path := checkout(t)
+	current := filepath.Join(path, "current-profile.yaml")
+	next := filepath.Join(path, "next-profile.yaml")
+	if err := os.WriteFile(current, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 4321\n  password: \"current-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 8443\n  password: \"next-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &fakeCompose{
+		containerStates: []docker.ContainerState{{ID: "runtime-container", Service: RuntimeService}},
+		mountSource:     current,
+		volumeSource:    next,
+	}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	if got := p.RuntimeAddress(context.Background()); got != "127.0.0.1:4321" {
+		t.Fatalf("RuntimeAddress = %q, want running container mount", got)
 	}
 }

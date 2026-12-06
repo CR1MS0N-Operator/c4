@@ -105,6 +105,20 @@ func (m *ComposeManager) runDocker(ctx context.Context, args ...string) (string,
 	return out.String(), nil
 }
 
+// runDockerStdout shells out like runDocker but keeps stderr out of stdout
+// for output meant for machine parsing.
+func (m *ComposeManager) runDockerStdout(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = m.env()
+	var out, errout bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errout
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("docker %v failed: %w\n%s", args, err, errout.String())
+	}
+	return out.String(), nil
+}
+
 // composeBaseNames are the compose file names docker compose discovers, in
 // priority order (compose.yaml first per the compose specification).
 // The ordering matches docker compose's own discovery, verified empirically
@@ -464,6 +478,14 @@ func (m *ComposeManager) ExternalVolumes(ctx context.Context, name, composeFile 
 	return m.externalVolumes(ctx, name, composeFile)
 }
 
+// decodeComposeOutputPath reverses Compose's escaping in rendered config.
+// Compose writes a model that can be read again, so a literal dollar in an
+// interpolated filesystem path is emitted as $$; os.ReadFile needs the
+// literal filesystem path instead.
+func decodeComposeOutputPath(path string) string {
+	return strings.ReplaceAll(path, "$$", "$")
+}
+
 // ServiceVolumeSource resolves the host source mounted at target in one
 // service of the effective compose model. It intentionally fails closed when
 // docker compose cannot render that model: lifecycle security checks must
@@ -490,10 +512,42 @@ func (m *ComposeManager) ServiceVolumeSource(ctx context.Context, name, composeF
 			if volume.Source == "" {
 				return "", fmt.Errorf("%s in service %q has no host source", target, service)
 			}
-			return volume.Source, nil
+			return decodeComposeOutputPath(volume.Source), nil
 		}
 	}
 	return "", fmt.Errorf("service %q does not mount %q", service, target)
+}
+
+type containerMount struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}
+
+// ContainerMountSource resolves the host source mounted at target on an
+// existing container. Unlike compose config, docker inspect describes what
+// the container actually uses, including mounts from an older compose model.
+func (m *ComposeManager) ContainerMountSource(ctx context.Context, containerID, target string) (string, error) {
+	out, err := m.runDockerStdout(ctx, "inspect", "--format", "{{json .Mounts}}", containerID)
+	if err != nil {
+		return "", err
+	}
+	var mounts []containerMount
+	if err := json.Unmarshal([]byte(out), &mounts); err != nil {
+		return "", fmt.Errorf("parse docker inspect mounts: %w", err)
+	}
+	for _, mount := range mounts {
+		if mount.Destination == target {
+			if mount.Type != "bind" {
+				return "", fmt.Errorf("%s in container %s is a %s mount, not a bind-mounted file c4 can validate", target, containerID, mount.Type)
+			}
+			if mount.Source == "" {
+				return "", fmt.Errorf("%s in container %s has no host source", target, containerID)
+			}
+			return mount.Source, nil
+		}
+	}
+	return "", fmt.Errorf("container %s does not mount %q", containerID, target)
 }
 
 // modelExternalNames reads the normalized docker compose config model.

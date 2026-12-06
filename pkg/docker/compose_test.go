@@ -510,6 +510,9 @@ case "$*" in
   *config\ --no-env-resolution)
     cat "$state/config.yaml"
     ;;
+  inspect*)
+    cat "$state/mounts.json"
+    ;;
 esac
 `
 	dockerPath := filepath.Join(binDir, "docker")
@@ -615,5 +618,47 @@ func TestRemoveRetiredVolumesSkipsSecondListWhenAllExternal(t *testing.T) {
 	}
 	if got := countDockerCalls(calls, "volume ls"); got != 1 {
 		t.Fatalf("volume ls calls = %d, want 1 without mutation: %v", got, calls)
+	}
+}
+
+func TestServiceVolumeSourceDecodesRenderedDollarEscaping(t *testing.T) {
+	stateDir, _ := installFakeDocker(t)
+	configYAML := `services:
+  adaptix-server-runtime:
+    volumes:
+      - type: bind
+        source: /operator/$$profiles/profile.yaml
+        target: /app/profile.yaml
+`
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(configYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
+	source, err := m.ServiceVolumeSource(context.Background(), "redteam", filepath.Join(stateDir, "compose.yaml"), "adaptix-server-runtime", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ServiceVolumeSource: %v", err)
+	}
+	want := "/operator/$profiles/profile.yaml"
+	if source != want {
+		t.Fatalf("ServiceVolumeSource = %q, want %q", source, want)
+	}
+}
+
+func TestContainerMountSourceReadsInspectedContainer(t *testing.T) {
+	stateDir, _ := installFakeDocker(t)
+	mounts := `[{"Type":"bind","Source":"/operator/current.yaml","Destination":"/app/profile.yaml","Mode":"ro","RW":false}]`
+	if err := os.WriteFile(filepath.Join(stateDir, "mounts.json"), []byte(mounts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManager("", "")
+	source, err := m.ContainerMountSource(context.Background(), "container-id", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ContainerMountSource: %v", err)
+	}
+	if source != "/operator/current.yaml" {
+		t.Fatalf("ContainerMountSource = %q", source)
+	}
+	if _, err := m.ContainerMountSource(context.Background(), "container-id", "/missing"); err == nil {
+		t.Fatal("missing inspected mount must fail closed")
 	}
 }
