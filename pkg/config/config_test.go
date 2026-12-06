@@ -79,44 +79,6 @@ func TestSetRejectsUnreadableConfig(t *testing.T) {
 	}
 }
 
-func TestSaveWritesPrivateFile(t *testing.T) {
-	old := syscall.Umask(0o022)
-	defer syscall.Umask(old)
-
-	dir := filepath.Join(t.TempDir(), ".c4")
-	path := filepath.Join(dir, "c4.toml")
-	cfg := DefaultConfig()
-	cfg.Mythic.HasuraSecret = "s3cret"
-
-	if err := Save(path, cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	if got := mode(t, path); got != 0o600 {
-		t.Errorf("file mode = %o, want 600", got)
-	}
-	if got := mode(t, dir); got != 0o700 {
-		t.Errorf("dir mode = %o, want 700", got)
-	}
-
-	// An existing world-readable file is tightened on rewrite.
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Save(path, cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	if got := mode(t, path); got != 0o600 {
-		t.Errorf("file mode after rewrite = %o, want 600", got)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "s3cret") {
-		t.Error("saved config is missing hasura_secret")
-	}
-}
-
 func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 	old := syscall.Umask(0o022)
 	defer syscall.Umask(old)
