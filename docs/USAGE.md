@@ -10,6 +10,17 @@
 
 C4 does not install Mythic or provision its credentials. Generic exec providers use their own configured local commands and prerequisites.
 
+## C2 support today
+
+| Framework | What C4 can do now | What it cannot do now |
+| --- | --- | --- |
+| **Mythic** | Deploy/start/stop/destroy the configured Compose project; check status, manage listeners, and list callbacks/payloads through the Hasura GraphQL API. | `payload generate` is a stub. |
+| **Sliver** | Detect installations, containers, and processes with `c4 detect`; run operator-supplied commands by configuring it as a generic exec provider. | No dedicated Sliver provider, no Sliver API integration, and no standalone `c4 start sliver` or `c4 stop sliver`. |
+| **Havoc** | Detect installations, containers, and processes with `c4 detect`; run operator-supplied commands by configuring it as a generic exec provider. | No dedicated Havoc provider, no Havoc API integration, and no standalone `c4 start havoc` or `c4 stop havoc`. |
+| **Other/custom C2** | Wrap local start/stop/health commands in generic exec-provider YAML. | Listener, callback, and payload operations remain Mythic-only. |
+
+For non-Mythic frameworks, "support" means detection plus the generic command wrapper. C4 does not know framework-specific APIs or safe default lifecycle commands for them.
+
 ## Install and configure
 
 ```bash
@@ -17,19 +28,24 @@ go install github.com/CR1MS0N-Operator/c4@latest
 c4 init
 ```
 
-`c4 init` creates `~/.c4/c4.toml` and `~/.c4/providers/`, then scans for installed frameworks. Use `c4 init --skip-detect` to skip the scan. Initialization will not overwrite an existing configuration.
+`c4 init` creates `~/.c4/c4.toml` and `~/.c4/providers/`, then scans for installed frameworks. Use `c4 init --skip-detect` to skip the scan. Initialization will not overwrite an existing configuration. With `--config /path/to/c4.toml`, the provider directory is created beside that configuration file.
 
-Edit the generated TOML file before connecting to Mythic:
+Edit the generated TOML before connecting to Mythic. The config loader expands a leading `~` or `~/` in path-valued settings:
 
-| Setting under `[mythic]` | Configure it for your installation |
+| Setting | Current behavior |
 | --- | --- |
-| `local_path` | Directory containing the existing Mythic Compose project |
-| `host` and `api_port` | Mythic GraphQL endpoint |
-| `hasura_secret` | The installation's Hasura admin secret; keep it out of git |
-| `ssl` | Use TLS for the connection |
-| `cert_fingerprint` or `ca_file` | Trust the server certificate when it is not in the system store |
+| `mythic.local_path` | Path to the existing Mythic Compose project directory, or directly to a Compose file. Directory lookup understands the standard `compose.yaml`, `compose.yml`, `docker-compose.yml`, and `docker-compose.yaml` names, plus a standard override file when present. |
+| `mythic.host` and `mythic.api_port` | Mythic GraphQL endpoint. |
+| `mythic.server_port` and `mythic.server_port_fallback` | Optional fallback endpoint port; see [Mythic TLS](#mythic-tls). |
+| `mythic.hasura_secret` | The installation's Hasura admin secret; keep it out of git. |
+| `mythic.data_dir` | Host data directory offered for deletion during `c4 destroy mythic`; the purge is separately confirmed. |
+| `mythic.ssl` | Use TLS for the GraphQL connection. |
+| `mythic.cert_fingerprint` or `mythic.ca_file` | Trust the server certificate when it is not in the system store. |
+| `docker.socket` | Docker host endpoint used for Compose commands. The generated `unix:///var/run/docker.sock` is valid. URL schemes are used as-is; a bare path containing `/` is treated as a Unix socket, a bare hostname as TCP, and `""` inherits the Docker environment. |
 
-See [Mythic TLS](#mythic-tls) before sending the admin secret. An alternative configuration path can be selected with `c4 --config /path/to/c4.toml <command>`.
+`mythic.version` and `defaults.data_dir` are configuration/display metadata rather than lifecycle inputs. `docker.compose_dir` is loaded and displayed by `c4 config view` but is not used by the current lifecycle implementation. In particular, C4 does not render `resources/compose/mythic.tmpl.yml` during `deploy`.
+
+An alternative configuration path can be selected with `c4 --config /path/to/c4.toml <command>`.
 
 ### Setting the Hasura secret
 
@@ -40,7 +56,9 @@ c4 config set mythic.hasura_secret                            # Linux: prompts, 
 printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -  # any platform: reads stdin
 ```
 
-The no-echo prompt is Linux-only; on other platforms pipe the value on stdin with the `-` form.
+The no-echo prompt is Linux-only; on other platforms pipe the value on stdin with the `-` form. Non-secret keys may be set directly, for example `c4 config set mythic.host 192.0.2.5`.
+
+C4 currently reads the secret only from `c4.toml`. Although some error text mentions `C4_MYTHIC_HASURA_SECRET`, no environment-variable override is wired into the current config loader.
 
 Inspect status after configuring the connection:
 
@@ -48,7 +66,62 @@ Inspect status after configuring the connection:
 c4 status mythic
 ```
 
-`c4 status` without a target checks Mythic and configured exec providers. Exec-provider YAML files live in `~/.c4/providers/`; `c4 detect --help` describes discovery and its `--apply` option.
+`c4 status` without a target checks Mythic and configured exec providers. Exec-provider YAML files live in `~/.c4/providers/`.
+
+## Exec providers
+
+A generic exec provider is a YAML file in `~/.c4/providers/`. Only files ending in `.yaml` are loaded. Minimal example:
+
+```yaml
+type: exec
+name: example
+start: "./start-example.sh"
+stop: "./stop-example.sh"
+health:
+  cmd: "pgrep -f example-server >/dev/null"
+timeout: 30
+```
+
+Keys:
+
+| Key | Behavior |
+| --- | --- |
+| `type` | Must be `exec`. |
+| `name` | Required; this is the name passed to `c4 deploy`, `c4 destroy`, and `c4 status`. |
+| `start` | Shell command run by `c4 deploy <name>`. C4 starts it detached (in its own process group where supported) and appends stdout/stderr to the provider log. |
+| `stop` | Optional graceful-stop shell command run by `c4 destroy <name>` before tracked process-group cleanup. |
+| `health.http` | Optional URL to GET; HTTP 200 is healthy. Preferred over `health.cmd` when both are set. |
+| `health.cmd` | Optional shell command; exit status 0 is healthy. |
+| `timeout` | Seconds allowed for the stop command; the same value is the SIGTERM grace period before SIGKILL, capped at 5 seconds. Defaults to 30. |
+| `log_path` | Optional log file for start-command output. Defaults to `<name>.log` beside the provider YAML; a leading `~` is expanded. |
+
+Exec providers do not support listener, callback, or payload operations. The standalone `c4 start` and `c4 stop` commands do not operate on exec providers.
+
+### Exec-provider process tracking
+
+On Linux, `deploy` records the started process group and a random per-deploy identity token in `<name>.pid` beside the provider YAML. A second `deploy` is refused while that verified group is still running. `destroy` runs the configured `stop` command, verifies the recorded group still carries the token, and only then signals the group, so a recycled process group id is not killed.
+
+Token verification reads `/proc`, so tracked process teardown is Linux-only. On other platforms, configure a working `stop` command. If a start command cannot be tracked and no `stop` command exists, `deploy` fails and kills the just-started process rather than leaving it unmanageable. Commands that scrub their environment (for example `exec env -i ...`) have the same tracking limitation.
+
+Destroying an exec provider does not remove the framework or its data; it runs the configured stop command and any verifiable process-group cleanup.
+
+### Sliver, Havoc, and custom C2s
+
+Sliver and Havoc have no dedicated provider implementation. To put either one under C4's generic command wrapper, create an exec-provider YAML named after it and supply the real commands for your installation. For example, adapt this `~/.c4/providers/sliver.yaml`:
+
+```yaml
+type: exec
+name: sliver
+start: "/path/to/start-sliver-server.sh"
+stop: "/path/to/stop-sliver-server.sh"
+health:
+  cmd: "pgrep -f sliver-server >/dev/null"
+timeout: 30
+```
+
+With that file in place, `c4 deploy sliver` runs `start`, `c4 destroy sliver` runs the configured teardown after confirmation, and `c4 status` includes the exec-provider health result. Havoc and custom C2 tools use the same mechanism with their own names and commands.
+
+Because `sliver` and `havoc` are also hard-coded placeholder rows in the current status implementation, `c4 status sliver` or `c4 status havoc` can show both the real exec-provider row and a separate `Not configured` row. Treat the `Not configured` row as the absence of a native provider, not as a failure of the exec-provider health check.
 
 ## Command reference
 
@@ -56,31 +129,47 @@ Use `c4 <command> --help` for subcommands and flags.
 
 | Command | Current behavior |
 | --- | --- |
-| `c4 init` | Generate the default configuration and optionally detect installed frameworks |
-| `c4 deploy <c2>` | Bring up an existing Mythic Compose project, or run a configured exec provider's start command |
-| `c4 start mythic` | Start the existing Mythic Compose project |
-| `c4 stop mythic` | Stop the Mythic Compose project (containers kept) |
-| `c4 destroy <c2>` | Tear down an instance: Mythic Compose project (`down -v`, optional data-dir purge) or an exec provider's stop/kill |
-| `c4 status [c2]` | Show Mythic and exec-provider status, or filter by name |
-| `c4 listener` | Manage Mythic listeners (C2 profiles) |
-| `c4 callback` | Manage Mythic callbacks |
-| `c4 payload` | List Mythic payloads; generation is not yet implemented |
-| `c4 config` | Configuration subcommands: `init`, `set`, and `view` |
-| `c4 detect` | Detect installed C2 frameworks |
+| `c4 init [--skip-detect]` | Generate the default configuration and provider directory, then optionally detect installed frameworks. |
+| `c4 deploy <c2> [--name <instance>]` | For `mythic`, run `docker compose -p <instance> -f <compose file> up -d`; the instance defaults to `mythic`. For an exec provider, run its configured `start` command detached. `--name` has no effect for exec providers. |
+| `c4 start mythic [--name <instance>]` | Run `docker compose -p <instance> up -d` for the configured Mythic Compose files. Only Mythic is supported. |
+| `c4 stop mythic [--name <instance>]` | Run `docker compose -p <instance> stop` after verifying the project exists. Containers, volumes, and data are kept. Only Mythic is supported. |
+| `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For an exec provider, run its configured teardown after confirmation. |
+| `c4 status [c2]` | Show Mythic and exec-provider status, or filter by exact name. When requested directly, `sliver` and `havoc` include hard-coded native-provider `Not configured` rows even when an exec provider of the same name is configured. |
+| `c4 listener list [c2]` | List Mythic C2 profiles. Only `mythic` is supported. |
+| `c4 listener start <name> [--c2 mythic]` | Start a Mythic C2 profile by name, creating it when absent. |
+| `c4 listener stop <id> [--c2 mythic]` | Stop a Mythic C2 profile by numeric ID. |
+| `c4 callback list [c2]` | List active Mythic callbacks. Only `mythic` is supported. |
+| `c4 payload list [c2]` | List Mythic payloads. Only `mythic` is supported. |
+| `c4 payload generate` | Present in the CLI but returns `not yet implemented`. |
+| `c4 config init` | Create the configuration file and adjacent provider directory without running detection. |
+| `c4 config set <key> [value\|-]` | Set one key while preserving the rest of the file. Omit the value or use `-` to read it from stdin; secret keys must use one of those forms. |
+| `c4 config view` | Print a non-secret subset of the loaded configuration. |
+| `c4 detect [--apply] [--json]` | Detect installed C2 frameworks from install paths, Docker container names, processes, and existing exec-provider YAML files. |
+| `c4 completion <shell>` | Generate Cobra shell completion for `bash`, `zsh`, `fish`, or `powershell`. |
 
-The standalone `start` and `stop` commands currently accept only Mythic. Exec-provider deployment runs the provider's configured start command; teardown behavior depends on that provider. `deploy`, `start`, `stop` and `destroy` accept `--name` to select the Compose project name (default: the C2 name). There is no dedicated Sliver or Havoc provider, and detection does not imply full lifecycle or API support.
+### Mythic lifecycle details
 
-**Mythic teardown:** `c4 destroy mythic` runs `docker compose down -v` for the instance's project, then asks before deleting the Mythic data directory (`mythic.data_dir`). `c4 stop mythic` runs `docker compose stop` for the project: containers are stopped but kept, along with volumes and data; use `destroy` for full teardown.
+- `deploy`, `start`, `stop`, and `destroy` all accept `--name` for Mythic and resolve the same Compose project name. Without `--name`, the project is `mythic`.
+- `mythic.local_path` may be a project directory or a direct Compose file path. Directory mode includes the matching Compose override file when present.
+- `stop mythic` uses `docker compose stop`: containers are stopped but kept, along with networks, volumes, and data.
+- `destroy mythic` first verifies that the named project has containers or Compose-labeled volumes, then uses `docker compose down -v`. It also removes retired non-external volumes left by older Compose declarations and reports any volumes that remain.
+- The Mythic data purge is a separate prompt even when `--force` is used. C4 checks that no running or stopped container still mounts the data directory before offering or performing deletion; declining or EOF keeps the data.
 
-**Exec-provider teardown (Linux only for tracked processes):** `deploy` records the started process group with a random per-deploy identity token, and `destroy` signals that group only after verifying a member still carries the token, so a recycled process id is never killed. Verification reads `/proc`, so it works on Linux only. On macOS and other platforms no process group is tracked: an exec provider there needs a `stop` command, and `deploy` without one kills the started process and fails rather than leaving it unmanageable. A start command that scrubs its environment (for example `exec env -i ...`) cannot be tracked: without a `stop` command, `deploy` kills it and fails rather than leaving an unmanageable process running.
+### Detection and `--apply`
 
-### Logging
+`c4 detect` scans `~/Tools/c2/`, running Docker container names, process names, and existing `~/.c4/providers/*.yaml` files. It recognizes `sliver` and `havoc` install directories, container names beginning with `sliver_` or `havoc_`, and `sliver-server`, `havoc-server`, or `havocs-server` process names, as well as custom install directories containing `docker-compose.yml` or `start.sh`. Detection is discovery only: it does not imply lifecycle or API support.
+
+`c4 detect --apply` writes scaffold YAML files for detected frameworks that are not already represented as Mythic or exec-provider configuration (in practice, detected Sliver/Havoc installations). It does not modify `c4.toml`; the current CLI help text overstates this behavior. Generated commands are placeholders; edit them before use.
+
+`c4 detect --json` prints detection results as JSON on stdout. This is a command-specific output flag, separate from the root logging flag described below.
+
+### Logging and global flags
 
 | Global flag | Effect |
 | --- | --- |
 | `--config <path>` | Select a TOML configuration file |
 | `--verbose`, `-v` | Enable debug logging |
-| `--json` | Emit logs as JSON on stderr; command results are not universally JSON |
+| `--json` | Emit logs as JSON on stderr; except for `c4 detect --json`, command results keep their normal output format |
 
 ## Mythic TLS
 
@@ -98,4 +187,6 @@ Read the fingerprint from the certificate file on the Mythic host, not over the 
 openssl x509 -in <mythic-cert.pem> -noout -fingerprint -sha256
 ```
 
-C4 no longer retries on `server_port` when `api_port` fails. Set `server_port_fallback = true` to re-enable the retry; it uses the same scheme and TLS settings as `api_port`.
+C4 does not retry on `server_port` when `api_port` fails unless `server_port_fallback = true` is set. The fallback uses the same scheme and TLS settings as `api_port`.
+
+With `ssl = false` and a non-loopback host, C4 warns that the admin secret is sent in clear text. Use TLS unless the endpoint is loopback-only or otherwise protected.
