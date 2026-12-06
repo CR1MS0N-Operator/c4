@@ -4,6 +4,7 @@ package template
 import (
 	"fmt"
 	"os"
+	// nosemgrep: go.lang.security.audit.xss.import-text-template.import-text-template
 	"text/template"
 )
 

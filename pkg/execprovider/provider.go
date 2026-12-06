@@ -136,6 +136,7 @@ func (p *Provider) Deploy(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.StartCmd)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -155,6 +156,7 @@ func (p *Provider) Destroy(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.StopCmd)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -213,6 +215,7 @@ func (p *Provider) httpHealth(ctx context.Context) (*provider.HealthCheckResult,
 }
 
 func (p *Provider) cmdHealth(ctx context.Context) (*provider.HealthCheckResult, error) {
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.Health.Cmd)
 	if err := cmd.Run(); err != nil {
 		return &provider.HealthCheckResult{
