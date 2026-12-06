@@ -354,6 +354,39 @@ func modelExternalNames(model composeVolumeModel) map[string]bool {
 	return external
 }
 
+// interpolateEnv substitutes $VAR and ${VAR} in a volume name the way compose
+// interpolation does: the process environment overlaid on the project .env
+// file, shell environment winning. When the direct-parse fallback runs, the
+// deployment-time env file may be gone, but the .env interpolation source
+// and the operator's shell are exactly what deploy used, so resolved names
+// still match the volumes docker actually holds.
+func interpolateEnv(s, envFile string) string {
+	fileEnv := map[string]string{}
+	if data, err := os.ReadFile(envFile); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+				v = v[1 : len(v)-1]
+			}
+			fileEnv[strings.TrimSpace(k)] = v
+		}
+	}
+	return os.Expand(s, func(key string) string {
+		if v, ok := os.LookupEnv(key); ok {
+			return v
+		}
+		return fileEnv[key]
+	})
+}
+
 // parseExternalVolumeFiles reads the compose files in order and applies the
 // specification's merge for the volumes section: entries merge by key, and
 // where both declare the same key the later file's attributes win.
@@ -397,6 +430,10 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 			merged[key] = a
 		}
 	}
+	envFile := ""
+	if len(files) > 0 {
+		envFile = filepath.Join(filepath.Dir(files[0]), ".env")
+	}
 	external := map[string]bool{}
 	for key, a := range merged {
 		if !a.external {
@@ -406,7 +443,7 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 		if name == "" {
 			name = key
 		}
-		external[name] = true
+		external[interpolateEnv(name, envFile)] = true
 	}
 	if len(external) == 0 && readErr {
 		return nil, fmt.Errorf("compose files unreadable or unparseable; externality unknown")

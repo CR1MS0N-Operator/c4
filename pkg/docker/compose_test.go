@@ -236,3 +236,23 @@ func TestParseExternalVolumeFilesUnreadable(t *testing.T) {
 		t.Error("unreadable compose files must surface an error so removal is skipped")
 	}
 }
+
+// Regression for interpolated external names: when the fallback parser runs
+// (deployment env file gone), ${VAR} in a volume name must still resolve
+// through the project .env file, or the external volume is deleted.
+func TestParseExternalVolumeFilesInterpolatesNames(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/compose.yaml", []byte(`volumes:
+  pgdata:
+    external: true
+    name: ${PROJECT}_pgdata
+`), 0o644)
+	os.WriteFile(dir+"/.env", []byte("PROJECT=myproj\n"), 0o644)
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["myproj_pgdata"] {
+		t.Errorf("interpolated external name not resolved: %v", got)
+	}
+}
