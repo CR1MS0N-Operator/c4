@@ -3,6 +3,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -296,5 +297,44 @@ func TestParseExternalVolumeFilesStringFlag(t *testing.T) {
 	}
 	if !got["myarch"] {
 		t.Errorf("string-valued external flag not honored: %v", got)
+	}
+}
+
+// Regression for nested defaults: the matching close brace is found by
+// depth, and the selected default is itself expanded — truncating either
+// leaves a name matching nothing docker holds.
+func TestInterpolateEnvNestedDefaults(t *testing.T) {
+	dir := t.TempDir()
+	env := dir + "/.env"
+	os.WriteFile(env, []byte("INNER=deep\n"), 0o644)
+	cases := map[string]string{
+		"${UNSET:-${INNER}}":          "deep",
+		"${UNSET:-${ALSO_UNSET:-x}}":  "x",
+		"${INNER:-fallback}":          "deep",
+		"${UNSET:-pre_${INNER}_post}": "pre_deep_post",
+	}
+	for in, want := range cases {
+		if got := interpolateEnv(in, env); got != want {
+			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Regression for YAML 1.1 boolean aliases: compose accepts yes/on/y as true
+// for external, so the fallback must honor them or an override using those
+// values silently clears externality and the volume is deleted.
+func TestParseExternalVolumeFilesAliases(t *testing.T) {
+	dir := t.TempDir()
+	for _, alias := range []string{"yes", "on", `"yes"`, `"on"`} {
+		p := dir + "/compose.yaml"
+		os.WriteFile(p, []byte("volumes:\n  arch:\n    external: "+alias+"\n    name: vol_"+strings.NewReplacer(`"`, "").Replace(alias)+"\n"), 0o644)
+		got, err := parseExternalVolumeFiles([]string{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "vol_" + strings.Trim(alias, `"`)
+		if !got[want] {
+			t.Errorf("alias %q not honored as external: %v", alias, got)
+		}
 	}
 }

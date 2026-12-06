@@ -393,6 +393,77 @@ func interpolateEnv(s, envFile string) string {
 		v, ok := fileEnv[key]
 		return v, ok
 	}
+	return interpolateWith(s, lookup)
+}
+
+// expandExpr evaluates one ${...} expression body per the compose
+// specification's interpolation operators. Operator arguments are themselves
+// interpolated: defaults and alternatives nest, exactly as deploy resolved
+// them.
+func expandExpr(expr string, lookup func(string) (string, bool)) string {
+	if idx, op := splitOperator(expr); idx > 0 {
+		name, arg := expr[:idx], expr[idx+len(op):]
+		v, ok := lookup(name)
+		expandArg := func() string { return interpolateWith(arg, lookup) }
+		switch op {
+		case ":-":
+			if !ok || v == "" {
+				return expandArg()
+			}
+			return v
+		case "-":
+			if !ok {
+				return expandArg()
+			}
+			return v
+		case ":+":
+			if ok && v != "" {
+				return expandArg()
+			}
+			return ""
+		case "+":
+			if ok {
+				return expandArg()
+			}
+			return ""
+		case ":?", "?":
+			// error forms: an unset variable cannot yield a docker
+			// volume name, so the expression resolves to empty either
+			// way; compose would abort, but teardown cannot.
+			return v
+		}
+	}
+	v, _ := lookup(expr)
+	return v
+}
+
+// splitOperator locates the first interpolation operator outside nested
+// braces; variable names are alphanumeric plus underscore, so the first
+// operator character at depth zero is the expression's operator.
+func splitOperator(expr string) (int, string) {
+	depth := 0
+	for i := 0; i < len(expr); i++ {
+		switch expr[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+		case '-', '+', '?', ':':
+			if depth == 0 {
+				for _, op := range []string{":-", ":+", ":?", "-", "+", "?"} {
+					if strings.HasPrefix(expr[i:], op) {
+						return i, op
+					}
+				}
+			}
+		}
+	}
+	return -1, ""
+}
+
+// interpolateWith expands $VAR and ${...} references in s using lookup,
+// recursing through nested operator arguments.
+func interpolateWith(s string, lookup func(string) (string, bool)) string {
 	var out strings.Builder
 	for i := 0; i < len(s); {
 		if s[i] != '$' || i+1 >= len(s) {
@@ -401,15 +472,23 @@ func interpolateEnv(s, envFile string) string {
 			continue
 		}
 		if s[i+1] == '{' {
-			end := strings.IndexByte(s[i+2:], '}')
-			if end < 0 {
+			depth := 1
+			j := i + 2
+			for j < len(s) && depth > 0 {
+				if s[j] == '{' {
+					depth++
+				} else if s[j] == '}' {
+					depth--
+				}
+				j++
+			}
+			if depth != 0 {
 				out.WriteByte(s[i])
 				i++
 				continue
 			}
-			expr := s[i+2 : i+2+end]
-			out.WriteString(expandExpr(expr, lookup))
-			i += end + 3
+			out.WriteString(expandExpr(s[i+2:j-1], lookup))
+			i = j
 			continue
 		}
 		j := i + 1
@@ -428,44 +507,14 @@ func interpolateEnv(s, envFile string) string {
 	return out.String()
 }
 
-// expandExpr evaluates one ${...} expression body per the compose
-// specification's interpolation operators.
-func expandExpr(expr string, lookup func(string) (string, bool)) string {
-	for _, op := range []string{":-", ":+", ":?", "-", "+", "?"} {
-		if idx := strings.Index(expr, op); idx > 0 {
-			name, arg := expr[:idx], expr[idx+len(op):]
-			v, ok := lookup(name)
-			switch op {
-			case ":-":
-				if !ok || v == "" {
-					return arg
-				}
-				return v
-			case "-":
-				if !ok {
-					return arg
-				}
-				return v
-			case ":+":
-				if ok && v != "" {
-					return arg
-				}
-				return ""
-			case "+":
-				if ok {
-					return arg
-				}
-				return ""
-			case ":?", "?":
-				// error forms: an unset variable cannot yield a docker
-				// volume name, so the expression resolves to empty either
-				// way; compose would abort, but teardown cannot.
-				return v
-			}
-		}
+// composeTruthy mirrors the boolean coercion compose applies to scalar
+// values: beyond true/false, the YAML 1.1 aliases count.
+func composeTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "yes", "on", "y":
+		return true
 	}
-	v, _ := lookup(expr)
-	return v
+	return false
 }
 
 // parseExternalVolumeFiles reads the compose files in order// parseExternalVolumeFiles reads the compose files in order and applies the
@@ -508,8 +557,9 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 				a.external = ext
 			case string:
 				// An interpolated external flag decodes as a string in raw
-				// YAML; compose applies the same coercion after expansion.
-				a.external = strings.EqualFold(interpolateEnv(ext, envFile), "true")
+				// YAML; compose applies the same coercion after expansion,
+				// and its YAML 1.1 aliases (yes, on, y) mean true as well.
+				a.external = composeTruthy(interpolateEnv(ext, envFile))
 			case map[string]interface{}:
 				a.external = true
 				if n, ok := ext["name"].(string); ok && n != "" {
