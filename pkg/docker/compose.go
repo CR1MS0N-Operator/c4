@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,34 +25,22 @@ func NewComposeManager(socket string, composeDir string) *ComposeManager {
 	}
 }
 
-// normalizeSocket converts a bare socket path into a DOCKER_HOST URL. Values
+// normalizeSocket converts a bare endpoint into a DOCKER_HOST URL. Values
 // that already carry a scheme (unix://, tcp://, ssh://, npipe://) are returned
-// unchanged. Anything containing a path separator is a unix socket, absolute
-// or relative; a bare host:port (positive host-and-port syntax) is a TCP
-// endpoint; anything else is treated as a relative unix socket path.
+// unchanged. Docker's own parsing treats every schemeless value as TCP — a
+// bare hostname picks up its default port — so c4 reserves the unix
+// interpretation for values that cannot be hostnames: absolute paths and
+// relative paths with a separator. A bare relative socket name is ambiguous
+// with a hostname and is treated as TCP like docker does; operators meaning a
+// local socket write it as ./docker.sock or unix://docker.sock.
 func normalizeSocket(socket string) string {
 	if socket == "" || strings.Contains(socket, "://") {
 		return socket
 	}
-	if !strings.Contains(socket, "/") && isHostPort(socket) {
-		return "tcp://" + socket
+	if strings.Contains(socket, "/") {
+		return "unix://" + socket
 	}
-	return "unix://" + socket
-}
-
-// isHostPort reports whether s looks like host:port with a numeric port,
-// including bracketed IPv6 forms like [::1]:2375.
-func isHostPort(s string) bool {
-	host, port, err := net.SplitHostPort(s)
-	if err != nil || host == "" {
-		return false
-	}
-	for _, r := range port {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	return "tcp://" + socket
 }
 
 func (m *ComposeManager) env() []string {

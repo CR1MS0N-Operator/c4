@@ -13,11 +13,18 @@ func TestNormalizeSocket(t *testing.T) {
 		"unix:///var/run/docker.sock": "unix:///var/run/docker.sock",
 		"tcp://localhost:2375":        "tcp://localhost:2375",
 		"ssh://user@host":             "ssh://user@host",
-		// A bare host:port is a TCP endpoint per docker's own DOCKER_HOST
-		// parsing, never a unix socket path.
+		// Schemeless values are TCP endpoints in docker's own parsing, bare
+		// hostnames included: docker supplies its default port for them.
 		"localhost:2375":    "tcp://localhost:2375",
 		"192.168.1.10:2376": "tcp://192.168.1.10:2376",
-		"./relative.sock":   "unix://./relative.sock",
+		"[::1]:2375":        "tcp://[::1]:2375",
+		"localhost":         "tcp://localhost",
+		"docker.sock":       "tcp://docker.sock",
+		// Values that cannot be hostnames stay unix sockets: absolute paths
+		// and relative paths written with a separator.
+		"./relative.sock": "unix://./relative.sock",
+		"run/docker.sock": "unix://run/docker.sock",
+		"host:notaport":   "tcp://host:notaport",
 	}
 	for in, want := range cases {
 		if got := normalizeSocket(in); got != want {
