@@ -229,6 +229,14 @@ func verifyGroup(pgid int, token string) (owned bool, gone bool, err error) {
 	return match, false, nil
 }
 
+// TrackedGroup inspects the pid file and classifies the recorded group as
+// live-and-verified, stale (group gone), absent, or unverifiable. It is
+// exported for providers that reuse execprovider as their process supervisor
+// but need lifecycle status without executing a shell health command.
+func (p *Provider) TrackedGroup() (pgid int, state string, err error) {
+	return p.trackedGroup()
+}
+
 // trackedGroup inspects the pid file and classifies the recorded group as
 // live-and-verified, stale (group gone), or unverifiable.
 func (p *Provider) trackedGroup() (pgid int, state string, err error) {

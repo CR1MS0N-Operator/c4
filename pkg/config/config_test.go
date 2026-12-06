@@ -216,7 +216,7 @@ func TestLoadExpandsTildeInPaths(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "c4.toml")
-	content := "[mythic]\nlocal_path = \"~/Tools/c2/mythic\"\ndata_dir = \"~/mythic-data\"\n\n[docker]\nsocket = \"unix:///var/run/docker.sock\"\ncompose_dir = \"~/compose\"\n"
+	content := "[mythic]\nlocal_path = \"~/Tools/c2/mythic\"\ndata_dir = \"~/mythic-data\"\n\n[sliver]\nroot_dir = \"~/sliver-root\"\nlog_path = \"~/sliver-root/sliver.log\"\n\n[docker]\nsocket = \"unix:///var/run/docker.sock\"\ncompose_dir = \"~/compose\"\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +227,8 @@ func TestLoadExpandsTildeInPaths(t *testing.T) {
 	want := map[string]string{
 		cfg.Mythic.LocalPath:  filepath.Join(home, "Tools", "c2", "mythic"),
 		cfg.Mythic.DataDir:    filepath.Join(home, "mythic-data"),
+		cfg.Sliver.RootDir:    filepath.Join(home, "sliver-root"),
+		cfg.Sliver.LogPath:    filepath.Join(home, "sliver-root", "sliver.log"),
 		cfg.Docker.ComposeDir: filepath.Join(home, "compose"),
 		cfg.Defaults.DataDir:  filepath.Join(home, ".c4", "data"),
 	}
@@ -237,6 +239,19 @@ func TestLoadExpandsTildeInPaths(t *testing.T) {
 	}
 	if cfg.Docker.Socket != "unix:///var/run/docker.sock" {
 		t.Errorf("socket = %q", cfg.Docker.Socket)
+	}
+}
+
+func TestDefaultConfigIncludesLoopbackSliverDaemon(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Sliver.BinaryPath != "sliver-server" {
+		t.Errorf("Sliver binary = %q", cfg.Sliver.BinaryPath)
+	}
+	if cfg.Sliver.Host != "127.0.0.1" || cfg.Sliver.Port != 31337 {
+		t.Errorf("Sliver listener = %s:%d", cfg.Sliver.Host, cfg.Sliver.Port)
+	}
+	if !filepath.IsAbs(cfg.Sliver.RootDir) || !filepath.IsAbs(cfg.Sliver.LogPath) {
+		t.Errorf("Sliver paths are not absolute: root=%q log=%q", cfg.Sliver.RootDir, cfg.Sliver.LogPath)
 	}
 }
 
