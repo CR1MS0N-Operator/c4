@@ -13,7 +13,7 @@ import (
 var deployCmd = &cobra.Command{
 	Use:   "deploy <c2>",
 	Short: "Deploy or start a C2 instance",
-	Long:  `Deploy or start a C2 instance such as mythic or adaptix. For exec providers, runs the configured start command; use --exec when a wrapper name collides with a native provider.`,
+	Long:  `Deploy or start a C2 instance such as mythic, adaptix, or sliver. For exec providers, runs the configured start command; use --exec when a wrapper name collides with a native provider.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
@@ -28,6 +28,13 @@ var deployCmd = &cobra.Command{
 		case "adaptix":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return deployAdaptix(instanceProject(nameFlag, c2))
+		case "sliver":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return deploySliver(p)
 		default:
 			return deployExec(c2)
 		}

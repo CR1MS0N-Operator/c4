@@ -1,7 +1,7 @@
 # c4 — Agent Rules
 
 ## Purpose
-C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage an existing Mythic Docker Compose deployment, query Mythic through its Hasura GraphQL backend, detect Sliver/Havoc/custom C2 installations, and wrap those non-Mythic tools in generic exec providers. Dedicated Sliver/Havoc providers are not implemented.
+C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage an existing Mythic Docker Compose deployment, supervise a configured Sliver daemon, query Mythic through its Hasura GraphQL backend, detect Havoc/custom C2 installations, and wrap non-native tools in generic exec providers. A dedicated Havoc provider is not implemented.
 
 Pairs with [[nightforge]] (measurement/mobilization) and [[veil]] (validation substrate).
 
@@ -27,7 +27,7 @@ Authority: decision #289 and `~/Documents/ai-lab-vault/AGENTS.md` § "Language p
 - **CLI:** Cobra
 - **Orchestration:** Docker Compose against the existing project configured by `mythic.local_path` (`resources/compose/` is not rendered by the CLI today)
 - **Backend:** Hasura GraphQL
-- **Providers:** Mythic (native), exec (generic wrapper for Sliver/Havoc/custom tools)
+- **Providers:** Mythic (native), Sliver (native daemon lifecycle), exec (generic wrapper for Havoc/custom tools)
 - **Config:** TOML
 
 ## Agent Architecture
@@ -41,10 +41,10 @@ go build -o c4 .
 go vet ./...
 go test ./...
 ./c4 detect              # scan host for installed C2 frameworks
-./c4 deploy <instance>   # Mythic compose up, or an exec provider's detached start command
-./c4 start mythic        # only Mythic is supported
-./c4 stop mythic         # only Mythic is supported; containers/data are kept
-./c4 destroy <instance>  # Mythic compose/volume teardown or exec-provider teardown
+./c4 deploy <instance>   # Mythic compose up, Sliver daemon start, or an exec provider's detached start command
+./c4 start mythic|sliver # start the native Mythic or Sliver instance
+./c4 stop mythic|sliver  # stop the native Mythic or Sliver instance; data is kept
+./c4 destroy <instance>  # Mythic compose/volume teardown, Sliver daemon teardown, or exec-provider teardown
 ```
 
 ## Repository Layout
@@ -53,7 +53,8 @@ cmd/            CLI commands (Cobra)
 pkg/
   provider/     provider abstraction and shared types
   mythic/       Mythic provider implementation
-  execprovider/ generic shell-command provider
+  sliver/       Sliver daemon provider implementation
+  execprovider/ generic shell-command provider and tracked process supervisor
   docker/       Docker Compose CLI wrapper
   graphql/      Hasura client and TLS handling
   config/       TOML configuration loading/saving

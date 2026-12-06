@@ -9,6 +9,7 @@ import (
 
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/sliver"
 	"github.com/spf13/cobra"
 )
 
@@ -96,6 +97,11 @@ var statusCmd = &cobra.Command{
 			checks = append(checks, func() healthStatus { return collectAdaptixStatus(name) })
 		}
 
+		// Sliver
+		if !forceExec && (targetC2 == "" || targetC2 == sliver.DefaultName) {
+			checks = append(checks, func() healthStatus { return collectSliverStatus(nameFlag) })
+		}
+
 		// Exec providers from ~/.c4/providers/*.yaml
 		execProviders, err := loadExecProviders()
 		if err != nil {
@@ -105,6 +111,11 @@ var statusCmd = &cobra.Command{
 			if targetC2 != "" && targetC2 != ep.Name() {
 				continue
 			}
+			// Native provider names are reserved unless --exec explicitly asks
+			// for the wrapper; otherwise their YAML rows duplicate native rows.
+			if !forceExec && (ep.Name() == "mythic" || ep.Name() == "adaptix" || ep.Name() == sliver.DefaultName) {
+				continue
+			}
 			checks = append(checks, func() healthStatus { return collectExecStatus(ep) })
 		}
 
@@ -112,9 +123,6 @@ var statusCmd = &cobra.Command{
 			printHealthStatus(row)
 		}
 
-		if !forceExec && targetC2 == "sliver" {
-			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "sliver", "Sliver", "Not configured", "", "")
-		}
 		if !forceExec && targetC2 == "havoc" {
 			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "havoc", "Havoc", "Not configured", "", "")
 		}
@@ -157,6 +165,33 @@ func collectMythicStatus() healthStatus {
 	return healthStatus{name: "mythic", c2Type: "Mythic", status: status, host: host, version: version, message: health.Message}
 }
 
+func collectSliverStatus(nameFlag string) healthStatus {
+	displayName := mythicProject(nameFlag, sliver.DefaultName)
+	p, err := sliverProvider(nameFlag)
+	if err != nil {
+		return healthStatus{name: displayName, c2Type: "Sliver", status: "No config", message: err.Error()}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	health, err := p.Health(ctx)
+	if err != nil {
+		return healthStatus{name: p.Name(), c2Type: "Sliver", status: "Error", host: p.Endpoint(), message: err.Error()}
+	}
+	if health.Healthy {
+		return healthStatus{name: p.Name(), c2Type: "Sliver", status: "Running", host: p.Endpoint(), message: health.Message}
+	}
+	status := "Stopped"
+	if _, state, stateErr := p.TrackedState(); stateErr == nil && state == "live" {
+		status = "Unhealthy"
+	}
+	return healthStatus{name: p.Name(), c2Type: "Sliver", status: status, host: p.Endpoint(), message: health.Message}
+}
+
+func displaySliverStatus(nameFlag string) {
+	printHealthStatus(collectSliverStatus(nameFlag))
+}
+
 func collectExecStatus(p *execprovider.Provider) healthStatus {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -180,6 +215,6 @@ func collectExecStatus(p *execprovider.Provider) healthStatus {
 }
 
 func init() {
-	statusCmd.Flags().String("name", "", "Compose instance name for lifecycle providers (defaults to c2 name)")
+	statusCmd.Flags().String("name", "", "instance name for lifecycle providers (defaults to c2 name)")
 	statusCmd.Flags().Bool("exec", false, "select an exec provider even when its name collides with a native provider")
 }

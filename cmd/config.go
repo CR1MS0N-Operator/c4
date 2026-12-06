@@ -124,6 +124,8 @@ var configViewCmd = &cobra.Command{
 		fmt.Printf("Mythic:\n  Host:    %s\n  APIPort: %d\n  SSL:     %t\n  DataDir: %s\n  Version: %s\n",
 			rootConfig.Mythic.Host, rootConfig.Mythic.APIPort, rootConfig.Mythic.SSL, rootConfig.Mythic.DataDir, rootConfig.Mythic.Version)
 		fmt.Printf("Adaptix:\n  LocalPath: %s\n", rootConfig.Adaptix.LocalPath)
+		fmt.Printf("Sliver:\n  Host:    %s\n  Port:    %d\n  RootDir: %s\n  Binary:  %s\n",
+			rootConfig.Sliver.Host, rootConfig.Sliver.Port, rootConfig.Sliver.RootDir, rootConfig.Sliver.BinaryPath)
 		fmt.Printf("Docker:\n  Socket:     %s\n  ComposeDir: %s\n", rootConfig.Docker.Socket, rootConfig.Docker.ComposeDir)
 		return nil
 	},

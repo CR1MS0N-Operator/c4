@@ -22,6 +22,7 @@ type Config struct {
 	Defaults DefaultsConfig `mapstructure:"defaults"`
 	Mythic   C2Config       `mapstructure:"mythic"`
 	Adaptix  AdaptixConfig  `mapstructure:"adaptix"`
+	Sliver   SliverConfig   `mapstructure:"sliver"`
 	Docker   DockerConfig   `mapstructure:"docker"`
 }
 
@@ -58,6 +59,18 @@ type AdaptixConfig struct {
 	LocalPath string `mapstructure:"local_path"`
 }
 
+// SliverConfig contains the local Sliver daemon lifecycle settings.
+type SliverConfig struct {
+	BinaryPath string `mapstructure:"binary_path"`
+	Host       string `mapstructure:"host"`
+	Port       int    `mapstructure:"port"`
+	RootDir    string `mapstructure:"root_dir"`
+	LogPath    string `mapstructure:"log_path"`
+	Timeout    int    `mapstructure:"timeout"`
+	Tailscale  bool   `mapstructure:"tailscale"`
+	EnableWG   bool   `mapstructure:"enable_wg"`
+}
+
 // DockerConfig contains Docker daemon and compose directory settings.
 type DockerConfig struct {
 	Socket     string `mapstructure:"socket"`
@@ -91,6 +104,14 @@ func DefaultConfig() *Config {
 		},
 		Adaptix: AdaptixConfig{
 			LocalPath: filepath.Join(home, "Tools", "c2", "adaptix"),
+		},
+		Sliver: SliverConfig{
+			BinaryPath: "sliver-server",
+			Host:       "127.0.0.1",
+			Port:       31337,
+			RootDir:    filepath.Join(dataDir, "sliver"),
+			LogPath:    filepath.Join(dataDir, "sliver", "sliver-server.log"),
+			Timeout:    30,
 		},
 		Docker: DockerConfig{
 			Socket:     DefaultDockerSocket,
@@ -126,6 +147,19 @@ version = "latest"
 [adaptix]
 # Directory containing an AdaptixC2 source checkout with its docker-compose.yml.
 local_path = "~/Tools/c2/adaptix"
+
+[sliver]
+# binary_path may be an executable on PATH or an absolute path.
+binary_path = "sliver-server"
+# The multiplayer listener defaults to loopback so it is not exposed remotely.
+host = "127.0.0.1"
+port = 31337
+# root_dir is passed to sliver-server as SLIVER_ROOT_DIR. Use an absolute path.
+root_dir = "~/.c4/data/sliver"
+log_path = "~/.c4/data/sliver/sliver-server.log"
+timeout = 30
+# tailscale = false
+# enable_wg = false
 
 [docker]
 socket = "unix:///var/run/docker.sock"
@@ -183,6 +217,9 @@ func (c *Config) expandPaths() error {
 	expand(&c.Mythic.DataDir)
 	expand(&c.Mythic.CAFile)
 	expand(&c.Adaptix.LocalPath)
+	expand(&c.Sliver.BinaryPath)
+	expand(&c.Sliver.RootDir)
+	expand(&c.Sliver.LogPath)
 	expand(&c.Docker.ComposeDir)
 	if err != nil {
 		return fmt.Errorf("invalid config path: %w", err)

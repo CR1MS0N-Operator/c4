@@ -12,7 +12,7 @@ import (
 var startCmd = &cobra.Command{
 	Use:   "start <c2>",
 	Short: "Start an existing C2 instance",
-	Long:  `Start a previously deployed or stopped C2 instance via Docker Compose.`,
+	Long:  `Start a previously deployed or stopped C2 instance. Mythic and Adaptix use Docker Compose; Sliver uses its tracked daemon process.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
@@ -23,8 +23,15 @@ var startCmd = &cobra.Command{
 		case "adaptix":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return startAdaptix(instanceProject(nameFlag, c2))
+		case "sliver":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return deploySliver(p)
 		default:
-			return fmt.Errorf("unknown C2: %q (supported: mythic, adaptix)", c2)
+			return fmt.Errorf("unknown C2: %q (supported: mythic, adaptix, sliver)", c2)
 		}
 	},
 }

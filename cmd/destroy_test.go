@@ -450,38 +450,42 @@ func TestExecFlagSelectsCollidingWrapper(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("exec provider dispatch uses POSIX shell commands")
 	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	providersDir := filepath.Join(home, ".c4", "providers")
-	if err := os.MkdirAll(providersDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(home, "adaptix-wrapper-stopped")
-	writeDispatchProvider(t, providersDir, "wrapper.yaml", "adaptix", marker)
+	for _, providerName := range []string{"adaptix", "sliver"} {
+		t.Run(providerName, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			providersDir := filepath.Join(home, ".c4", "providers")
+			if err := os.MkdirAll(providersDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(home, providerName+"-wrapper-stopped")
+			writeDispatchProvider(t, providersDir, "wrapper.yaml", providerName, marker)
 
-	if err := deployCmd.Flags().Set("exec", "true"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = deployCmd.Flags().Set("exec", "false") }()
-	if err := deployCmd.RunE(deployCmd, []string{"adaptix"}); err != nil {
-		t.Fatalf("deploy colliding wrapper: %v", err)
-	}
+			if err := deployCmd.Flags().Set("exec", "true"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = deployCmd.Flags().Set("exec", "false") }()
+			if err := deployCmd.RunE(deployCmd, []string{providerName}); err != nil {
+				t.Fatalf("deploy colliding wrapper: %v", err)
+			}
 
-	if err := destroyCmd.Flags().Set("exec", "true"); err != nil {
-		t.Fatal(err)
-	}
-	if err := destroyCmd.Flags().Set("force", "true"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = destroyCmd.Flags().Set("exec", "false")
-		_ = destroyCmd.Flags().Set("force", "false")
-	}()
-	if err := destroyCmd.RunE(destroyCmd, []string{"adaptix"}); err != nil {
-		t.Fatalf("destroy colliding wrapper: %v", err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("colliding wrapper was not selected: %v", err)
+			if err := destroyCmd.Flags().Set("exec", "true"); err != nil {
+				t.Fatal(err)
+			}
+			if err := destroyCmd.Flags().Set("force", "true"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = destroyCmd.Flags().Set("exec", "false")
+				_ = destroyCmd.Flags().Set("force", "false")
+			}()
+			if err := destroyCmd.RunE(destroyCmd, []string{providerName}); err != nil {
+				t.Fatalf("destroy colliding wrapper: %v", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("colliding wrapper was not selected: %v", err)
+			}
+		})
 	}
 }
 

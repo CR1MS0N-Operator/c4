@@ -12,7 +12,7 @@ import (
 var stopCmd = &cobra.Command{
 	Use:   "stop <c2>",
 	Short: "Stop a running C2 instance",
-	Long:  `Stop a C2 instance via Docker Compose stop; containers, volumes and data are kept.`,
+	Long:  `Stop a C2 instance. Mythic and Adaptix keep Compose containers, volumes and data; Sliver terminates only its tracked daemon process.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
@@ -23,8 +23,15 @@ var stopCmd = &cobra.Command{
 		case "adaptix":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return stopAdaptix(instanceProject(nameFlag, c2))
+		case "sliver":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return stopSliver(p)
 		default:
-			return fmt.Errorf("unknown C2: %q (supported: mythic, adaptix)", c2)
+			return fmt.Errorf("unknown C2: %q (supported: mythic, adaptix, sliver)", c2)
 		}
 	},
 }

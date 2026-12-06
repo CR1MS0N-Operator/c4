@@ -28,7 +28,7 @@ var (
 var rootCmd = &cobra.Command{
 	Use:     "c4",
 	Short:   "C4 — C2 Control Center",
-	Long:    `C4 is a command-line control center for managing C2 infrastructure such as Mythic and AdaptixC2.`,
+	Long:    `C4 is a command-line control center for managing C2 infrastructure such as Mythic, AdaptixC2, and Sliver.`,
 	Version: c4lib.Version,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		level := zerolog.InfoLevel

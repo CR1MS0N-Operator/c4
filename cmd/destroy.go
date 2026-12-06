@@ -34,6 +34,13 @@ var destroyCmd = &cobra.Command{
 			}
 			return destroyMythic(dm, localPath, mythicDataDir, name, force, bufio.NewReader(os.Stdin))
 		}
+		if !forceExec && c2 == "sliver" {
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return destroySliver(p, force, bufio.NewReader(os.Stdin))
+		}
 
 		if !forceExec && c2 == "adaptix" {
 			name := instanceProject(nameFlag, c2)
