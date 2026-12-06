@@ -216,7 +216,7 @@ func TestLoadExpandsTildeInPaths(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "c4.toml")
-	content := "[mythic]\nlocal_path = \"~/Tools/c2/mythic\"\ndata_dir = \"~/mythic-data\"\n\n[docker]\nsocket = \"unix:///var/run/docker.sock\"\ncompose_dir = \"~/compose\"\n"
+	content := "[mythic]\nlocal_path = \"~/Tools/c2/mythic\"\ndata_dir = \"~/mythic-data\"\n\n[adaptix]\nlocal_path = \"~/Tools/c2/adaptix\"\n\n[docker]\nsocket = \"unix:///var/run/docker.sock\"\ncompose_dir = \"~/compose\"\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +227,7 @@ func TestLoadExpandsTildeInPaths(t *testing.T) {
 	want := map[string]string{
 		cfg.Mythic.LocalPath:  filepath.Join(home, "Tools", "c2", "mythic"),
 		cfg.Mythic.DataDir:    filepath.Join(home, "mythic-data"),
+		cfg.Adaptix.LocalPath: filepath.Join(home, "Tools", "c2", "adaptix"),
 		cfg.Docker.ComposeDir: filepath.Join(home, "compose"),
 		cfg.Defaults.DataDir:  filepath.Join(home, ".c4", "data"),
 	}
@@ -261,5 +262,30 @@ func TestExpandPath(t *testing.T) {
 		if got != want {
 			t.Errorf("ExpandPath(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestInitConfigIncludesAdaptixSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c4.toml")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "[adaptix]\n") || !strings.Contains(string(data), "local_path = \"~/Tools/c2/adaptix\"") {
+		t.Fatalf("initialized config missing Adaptix section: %s", data)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load initialized config: %v", err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Adaptix.LocalPath != filepath.Join(home, "Tools", "c2", "adaptix") {
+		t.Fatalf("adaptix local_path = %q", cfg.Adaptix.LocalPath)
 	}
 }

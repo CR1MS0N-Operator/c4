@@ -34,6 +34,15 @@ var destroyCmd = &cobra.Command{
 			return destroyMythic(dm, localPath, mythicDataDir, name, force, bufio.NewReader(os.Stdin))
 		}
 
+		if c2 == "adaptix" {
+			name := instanceProject(nameFlag, c2)
+			p, err := newAdaptixProvider(name)
+			if err != nil {
+				return err
+			}
+			return destroyAdaptix(p, force, bufio.NewReader(os.Stdin))
+		}
+
 		if !force {
 			fmt.Printf("Are you sure you want to destroy the %s instance? [y/N]: ", c2)
 			resp, err := readAnswer(bufio.NewReader(os.Stdin))

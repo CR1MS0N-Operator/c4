@@ -52,6 +52,7 @@ var statusCmd = &cobra.Command{
 		if len(args) == 1 {
 			targetC2 = args[0]
 		}
+		nameFlag, _ := cmd.Flags().GetString("name")
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
@@ -61,6 +62,11 @@ var statusCmd = &cobra.Command{
 		// Mythic
 		if targetC2 == "" || targetC2 == "mythic" {
 			displayMythicStatus()
+		}
+
+		// Adaptix
+		if targetC2 == "" || targetC2 == "adaptix" {
+			displayAdaptixStatus(instanceProject(nameFlag, "adaptix"))
 		}
 
 		// Exec providers from ~/.c4/providers/*.yaml
@@ -145,4 +151,8 @@ func displayExecStatus(p *execprovider.Provider) {
 	} else {
 		printHealthTable(rootLogger, name, "Exec", "Stopped", "", "", health.Message)
 	}
+}
+
+func init() {
+	statusCmd.Flags().String("name", "", "Compose instance name for lifecycle providers (defaults to c2 name)")
 }

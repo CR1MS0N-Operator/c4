@@ -20,8 +20,11 @@ var startCmd = &cobra.Command{
 		case "mythic":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return startMythic(mythicProject(nameFlag, c2))
+		case "adaptix":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return startAdaptix(instanceProject(nameFlag, c2))
 		default:
-			return fmt.Errorf("unknown C2: %q (supported: mythic)", c2)
+			return fmt.Errorf("unknown C2: %q (supported: mythic, adaptix)", c2)
 		}
 	},
 }

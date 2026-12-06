@@ -13,7 +13,7 @@ import (
 var deployCmd = &cobra.Command{
 	Use:   "deploy <c2>",
 	Short: "Deploy or start a C2 instance",
-	Long:  `Deploy or start a C2 instance such as mythic. For exec providers, runs the configured start command.`,
+	Long:  `Deploy or start a C2 instance such as mythic or adaptix. For exec providers, runs the configured start command.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
@@ -21,6 +21,9 @@ var deployCmd = &cobra.Command{
 		case "mythic":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return deployMythic(mythicProject(nameFlag, c2))
+		case "adaptix":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return deployAdaptix(instanceProject(nameFlag, c2))
 		default:
 			return deployExec(c2)
 		}

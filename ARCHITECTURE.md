@@ -1,6 +1,6 @@
 # C4 Architecture
 
-C4 is a CLI control center for Mythic and generic exec providers. Mythic uses Docker Compose for lifecycle operations and Hasura GraphQL for API operations. There is no dedicated Sliver provider, and Mythic destruction is not yet implemented.
+C4 is a CLI control center for Mythic, AdaptixC2, and generic exec providers. Mythic uses Docker Compose for lifecycle operations and Hasura GraphQL for API operations. Adaptix uses Docker Compose lifecycle operations only. There is no dedicated Sliver provider.
 
 [Project overview](README.md) · [Usage guide](docs/USAGE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -31,6 +31,7 @@ cmd/            CLI commands (Cobra)
 pkg/            Core libraries
 ├── provider/   C2 provider abstraction interface
 ├── mythic/     Mythic C2 provider implementation
+├── adaptix/    AdaptixC2 lifecycle provider
 ├── execprovider/ Generic exec-based provider
 ├── docker/     Docker Compose orchestration
 ├── graphql/    Hasura GraphQL client
@@ -47,10 +48,11 @@ resources/      Docker Compose templates and configs
 ```
 pkg/provider/interface.go
     ├── MythicProvider    (pkg/mythic/)
+    ├── AdaptixProvider   (pkg/adaptix/)
     └── ExecProvider      (pkg/execprovider/)
 ```
 
-The `provider.Provider` interface defines the shared contract. Current CLI lifecycle commands dispatch explicitly to Mythic or configured exec providers; a new native provider also needs CLI wiring. The standalone `start` and `stop` commands currently support only Mythic.
+The `provider.Provider` interface defines the shared contract. Current CLI lifecycle commands dispatch explicitly to Mythic, Adaptix, or configured exec providers; a new native provider also needs CLI wiring. Adaptix uses upstream Compose profiles: `build-server-ext` builds and extracts artifacts, while `runtime` starts the long-running server under the operator-selected project name.
 
 ## Data flow
 

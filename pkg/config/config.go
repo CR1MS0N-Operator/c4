@@ -21,6 +21,7 @@ const (
 type Config struct {
 	Defaults DefaultsConfig `mapstructure:"defaults"`
 	Mythic   C2Config       `mapstructure:"mythic"`
+	Adaptix  AdaptixConfig  `mapstructure:"adaptix"`
 	Docker   DockerConfig   `mapstructure:"docker"`
 }
 
@@ -48,6 +49,13 @@ type C2Config struct {
 	InsecureSkipVerify bool   `mapstructure:"insecure_skip_verify"`
 	// ServerPortFallback retries on server_port when api_port fails.
 	ServerPortFallback bool `mapstructure:"server_port_fallback"`
+}
+
+// AdaptixConfig contains lifecycle settings for an AdaptixC2 source checkout.
+// Adaptix keeps its generated server data inside that checkout, so there is
+// deliberately no separate c4-owned data directory here.
+type AdaptixConfig struct {
+	LocalPath string `mapstructure:"local_path"`
 }
 
 // DockerConfig contains Docker daemon and compose directory settings.
@@ -81,6 +89,9 @@ func DefaultConfig() *Config {
 			DataDir:      filepath.Join(dataDir, "mythic"),
 			Version:      "latest",
 		},
+		Adaptix: AdaptixConfig{
+			LocalPath: filepath.Join(home, "Tools", "c2", "adaptix"),
+		},
 		Docker: DockerConfig{
 			Socket:     DefaultDockerSocket,
 			ComposeDir: filepath.Join(dataDir, "compose"),
@@ -111,6 +122,10 @@ ssl = true
 local_path = "~/Tools/c2/mythic"
 data_dir = "~/.c4/data/mythic"
 version = "latest"
+
+[adaptix]
+# Directory containing an AdaptixC2 source checkout with its docker-compose.yml.
+local_path = "~/Tools/c2/adaptix"
 
 [docker]
 socket = "unix:///var/run/docker.sock"
@@ -167,6 +182,7 @@ func (c *Config) expandPaths() error {
 	expand(&c.Mythic.LocalPath)
 	expand(&c.Mythic.DataDir)
 	expand(&c.Mythic.CAFile)
+	expand(&c.Adaptix.LocalPath)
 	expand(&c.Docker.ComposeDir)
 	if err != nil {
 		return fmt.Errorf("invalid config path: %w", err)
