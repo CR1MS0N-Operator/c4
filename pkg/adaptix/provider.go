@@ -27,6 +27,8 @@ const (
 	RuntimeProfile = "runtime"
 	// RuntimeService is the only service c4 treats as the Adaptix instance.
 	RuntimeService = "adaptix-server-runtime"
+	// BuildService is the one-shot server/extender extraction service.
+	BuildService = "server-ext-builder"
 )
 
 // composeControl is the slice of docker.ComposeManager the provider uses.
@@ -40,7 +42,7 @@ type composeControl interface {
 	Stop(ctx context.Context, name, composeFile string) error
 	ProjectContainers(ctx context.Context, name string) ([]string, error)
 	ProjectVolumes(ctx context.Context, name string) ([]string, error)
-	RemoveRetiredVolumes(ctx context.Context, name, composeFile string) ([]string, error)
+	ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error)
 	ProjectContainerStates(ctx context.Context, name string) ([]docker.ContainerState, error)
 }
 
@@ -186,7 +188,15 @@ func (p *AdaptixProvider) validateBuildArtifacts() error {
 		return fmt.Errorf("required artifact %q is not a directory", filepath.Join(dist, "extenders"))
 	}
 
-	data, err := os.ReadFile(filepath.Join(dist, "profile.yaml"))
+	return p.validateGeneratedProfile()
+}
+
+// validateGeneratedProfile validates the profile mounted into the runtime.
+// Start uses it as well as Deploy: container liveness must never bypass the
+// credential policy merely because the runtime image already exists.
+func (p *AdaptixProvider) validateGeneratedProfile() error {
+	path := filepath.Join(p.cfg.LocalPath, "AdaptixServer", "server-dist", "profile.yaml")
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read generated Adaptix profile: %w", err)
 	}
@@ -200,10 +210,7 @@ func (p *AdaptixProvider) validateBuildArtifacts() error {
 	if profile.Teamserver.Port < 1 || profile.Teamserver.Port > 65535 {
 		return fmt.Errorf("generated Adaptix profile has invalid Teamserver.port %d", profile.Teamserver.Port)
 	}
-	if err := validateProfileCredentials(profile); err != nil {
-		return err
-	}
-	return nil
+	return validateProfileCredentials(profile)
 }
 
 // validateProfileCredentials fails closed on the exact credentials published
@@ -237,6 +244,9 @@ func (p *AdaptixProvider) Start(ctx context.Context) error {
 	if err := p.validateComposeCheckout(); err != nil {
 		return err
 	}
+	if err := p.validateGeneratedProfile(); err != nil {
+		return fmt.Errorf("refusing to start Adaptix runtime: %w", err)
+	}
 	if err := p.runtime.Up(ctx, p.name, p.cfg.LocalPath); err != nil {
 		return fmt.Errorf("start Adaptix runtime: %w", err)
 	}
@@ -249,12 +259,19 @@ func (p *AdaptixProvider) Stop(ctx context.Context) error {
 	if err := p.validateComposeCheckout(); err != nil {
 		return err
 	}
-	containers, err := p.runtime.ProjectContainers(ctx, p.name)
+	states, err := p.runtime.ProjectContainerStates(ctx, p.name)
 	if err != nil {
 		return fmt.Errorf("check Adaptix compose project %q: %w", p.name, err)
 	}
-	if len(containers) == 0 {
-		return fmt.Errorf("no Adaptix compose project %q found; use --name if the instance runs under a different project name", p.name)
+	runtimeExists := false
+	for _, state := range states {
+		if state.Service == RuntimeService {
+			runtimeExists = true
+			break
+		}
+	}
+	if !runtimeExists {
+		return fmt.Errorf("no Adaptix runtime in compose project %q found; use --name if the instance runs under a different project name", p.name)
 	}
 	if err := p.runtime.Stop(ctx, p.name, p.cfg.LocalPath); err != nil {
 		return fmt.Errorf("stop Adaptix runtime: %w", err)
@@ -262,22 +279,24 @@ func (p *AdaptixProvider) Stop(ctx context.Context) error {
 	return nil
 }
 
-// ProjectExists reports whether Docker still holds containers or compose
-// volumes for this project. Compose commands exit zero for absent projects,
-// so callers must use this before treating teardown as successful.
+// ProjectExists reports whether Docker still holds a container belonging to
+// Adaptix's build or runtime service. Volumes alone are deliberately not
+// ownership evidence: their project label is only a namespace, so a same-named
+// project belonging to another stack must never authorize deletion.
 func (p *AdaptixProvider) ProjectExists(ctx context.Context) (bool, error) {
 	if err := p.validateComposeCheckout(); err != nil {
 		return false, err
 	}
-	containers, err := p.runtime.ProjectContainers(ctx, p.name)
+	states, err := p.runtime.ProjectContainerStates(ctx, p.name)
 	if err != nil {
 		return false, fmt.Errorf("check Adaptix compose project %q: %w", p.name, err)
 	}
-	volumes, err := p.runtime.ProjectVolumes(ctx, p.name)
-	if err != nil {
-		return false, fmt.Errorf("check Adaptix compose project %q volumes: %w", p.name, err)
+	for _, state := range states {
+		if state.Service == RuntimeService || state.Service == BuildService {
+			return true, nil
+		}
 	}
-	return len(containers) != 0 || len(volumes) != 0, nil
+	return false, nil
 }
 
 // Destroy tears down the whole Compose project, including named volumes
@@ -321,12 +340,39 @@ func (p *AdaptixProvider) Destroy(ctx context.Context) error {
 		return fmt.Errorf("destroy Adaptix compose project %q: containers still present after teardown", p.name)
 	}
 
-	remaining, err := p.runtime.RemoveRetiredVolumes(ctx, p.name, p.cfg.LocalPath)
+	// Never delete retired volumes by label alone. Compose project labels are
+	// namespaces, not proof that this checkout created the volume, and a volume
+	// used only by the inactive build profile can be missing from a runtime-only
+	// model. Report non-external leftovers for manual operator review instead.
+	external := map[string]bool{}
+	profiles := []struct {
+		name    string
+		compose composeControl
+	}{
+		{"runtime", p.runtime},
+		{"builder", p.builder},
+	}
+	for _, profile := range profiles {
+		v, err := profile.compose.ExternalVolumes(ctx, p.name, p.cfg.LocalPath)
+		if err != nil {
+			return fmt.Errorf("resolve %s external volumes of Adaptix compose project %q: %w", profile.name, p.name, err)
+		}
+		for volume := range v {
+			external[volume] = true
+		}
+	}
+	volumes, err := p.runtime.ProjectVolumes(ctx, p.name)
 	if err != nil {
-		return fmt.Errorf("clean up leftover volumes of Adaptix compose project %q: %w", p.name, err)
+		return fmt.Errorf("check leftover volumes of Adaptix compose project %q: %w", p.name, err)
+	}
+	var remaining []string
+	for _, volume := range volumes {
+		if !external[volume] {
+			remaining = append(remaining, volume)
+		}
 	}
 	if len(remaining) > 0 {
-		return fmt.Errorf("destroy Adaptix compose project %q: volumes still present after teardown: %s", p.name, strings.Join(remaining, ", "))
+		return fmt.Errorf("destroy Adaptix compose project %q: non-external volumes remain and were not removed because ownership cannot be proven: %s", p.name, strings.Join(remaining, ", "))
 	}
 	return nil
 }

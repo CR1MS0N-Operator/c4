@@ -422,3 +422,16 @@ func TestDestroySkipsResolutionWhenNoContainers(t *testing.T) {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 }
+
+func TestExecProviderSelector(t *testing.T) {
+	name, ok := execProviderSelector("exec/adaptix")
+	if !ok || name != "adaptix" {
+		t.Fatalf("execProviderSelector(exec/adaptix) = %q, %v", name, ok)
+	}
+	if _, ok := execProviderSelector("adaptix"); ok {
+		t.Fatal("bare native name parsed as exec selector")
+	}
+	if _, ok := execProviderSelector("exec/"); ok {
+		t.Fatal("empty exec selector accepted")
+	}
+}

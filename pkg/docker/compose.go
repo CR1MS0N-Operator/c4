@@ -446,6 +446,14 @@ func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile 
 	return parseExternalVolumeFiles(ComposeFiles(composeFile))
 }
 
+// ExternalVolumes resolves the docker-level names of volumes declared
+// external in the effective compose model. The result is profile-dependent:
+// callers tearing down a multi-profile project must union the results for
+// every profile they use.
+func (m *ComposeManager) ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
+	return m.externalVolumes(ctx, name, composeFile)
+}
+
 // modelExternalNames reads the normalized docker compose config model.
 func modelExternalNames(model composeVolumeModel) map[string]bool {
 	external := map[string]bool{}

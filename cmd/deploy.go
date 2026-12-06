@@ -13,10 +13,13 @@ import (
 var deployCmd = &cobra.Command{
 	Use:   "deploy <c2>",
 	Short: "Deploy or start a C2 instance",
-	Long:  `Deploy or start a C2 instance such as mythic or adaptix. For exec providers, runs the configured start command.`,
+	Long:  `Deploy or start a C2 instance such as mythic or adaptix. For exec providers, runs the configured start command; use exec/<name> when a wrapper name collides with a native provider.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
+		if execName, forced := execProviderSelector(c2); forced {
+			return deployExec(execName)
+		}
 		switch c2 {
 		case "mythic":
 			nameFlag, _ := cmd.Flags().GetString("name")

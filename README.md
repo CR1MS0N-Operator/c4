@@ -35,7 +35,7 @@ TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **
 | Framework | Current support |
 | --- | --- |
 | **Mythic** | Native integration: Compose deploy/start/stop/destroy operations plus status checks, listener management, and callback/payload listing through the Hasura GraphQL API. |
-| **AdaptixC2** | Native lifecycle integration: build, deploy, start, stop, status, and destroy through the upstream Docker Compose checkout. No Adaptix API integration yet. |
+| **AdaptixC2** | Native lifecycle integration: build, deploy, start, stop, status, and destroy through the upstream Docker Compose checkout, with generated-profile credential validation. No Adaptix API integration yet. |
 | **Sliver** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Sliver API integration. |
 | **Havoc** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Havoc API integration. |
 | **Other/custom C2** | Generic exec-provider YAML can run configured start/stop/health commands. Listener, callback, and payload operations remain Mythic-only. |

@@ -100,4 +100,4 @@ A new native provider therefore needs both a `pkg/provider` implementation and e
 - Tables printed from provider-reported data pass through `sanitizeField` so terminal control characters cannot be injected into the operator's display.
 - Exec providers execute operator-configured shell commands. Their YAML files are trusted local configuration, not untrusted remote input. On Linux, recorded process groups are signalled only after a per-deploy token is verified through `/proc`.
 - Mythic data deletion is separately confirmed even when Docker teardown is forced, and is blocked while any running or stopped container still mounts the configured data directory.
-- Adaptix deployment validates extracted runtime files and the generated teamserver profile, and refuses the exact upstream sample passwords because the runtime normally binds through host networking.
+- Adaptix deployment validates extracted runtime files and the generated teamserver profile, and refuses the exact upstream sample passwords on deploy and start because the runtime normally binds through host networking. Volume teardown never treats a Compose project label as sole proof of ownership.

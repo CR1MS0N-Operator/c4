@@ -41,7 +41,7 @@ func loadExecProviders() ([]*execprovider.Provider, error) {
 var statusCmd = &cobra.Command{
 	Use:   "status [c2]",
 	Short: "Show C2 instance status",
-	Long:  `Display the status of all configured C2 instances, or a specific one if provided.`,
+	Long:  `Display the status of all configured C2 instances, or a specific one if provided. Use exec/<name> when a wrapper name collides with a native provider.`,
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if rootConfig == nil {
@@ -53,6 +53,11 @@ var statusCmd = &cobra.Command{
 			targetC2 = args[0]
 		}
 		nameFlag, _ := cmd.Flags().GetString("name")
+		forceExec := false
+		if execName, forced := execProviderSelector(targetC2); forced {
+			targetC2 = execName
+			forceExec = true
+		}
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
@@ -60,12 +65,12 @@ var statusCmd = &cobra.Command{
 		fmt.Println(string(rune(0x2500)) + "────────────────────────────────────────────────────────────────────────────")
 
 		// Mythic
-		if targetC2 == "" || targetC2 == "mythic" {
+		if !forceExec && (targetC2 == "" || targetC2 == "mythic") {
 			displayMythicStatus()
 		}
 
 		// Adaptix
-		if targetC2 == "" || targetC2 == "adaptix" {
+		if !forceExec && (targetC2 == "" || targetC2 == "adaptix") {
 			displayAdaptixStatus(instanceProject(nameFlag, "adaptix"))
 		}
 
@@ -81,10 +86,10 @@ var statusCmd = &cobra.Command{
 			displayExecStatus(ep)
 		}
 
-		if targetC2 == "sliver" {
+		if !forceExec && targetC2 == "sliver" {
 			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "sliver", "Sliver", "Not configured", "", "")
 		}
-		if targetC2 == "havoc" {
+		if !forceExec && targetC2 == "havoc" {
 			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "havoc", "Havoc", "Not configured", "", "")
 		}
 

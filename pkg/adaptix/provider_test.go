@@ -30,6 +30,8 @@ type fakeCompose struct {
 	volumesErr        error
 	retiredVolumesErr error
 	statesErr         error
+	externalVolumes   map[string]bool
+	externalErr       error
 
 	keepContainersAfterDown bool
 }
@@ -79,6 +81,11 @@ func (f *fakeCompose) ProjectVolumes(_ context.Context, name string) ([]string, 
 func (f *fakeCompose) RemoveRetiredVolumes(_ context.Context, name, composeFile string) ([]string, error) {
 	f.calls = append(f.calls, "remove-retired:"+name+":"+composeFile)
 	return f.retiredVolumes, f.retiredVolumesErr
+}
+
+func (f *fakeCompose) ExternalVolumes(_ context.Context, name, composeFile string) (map[string]bool, error) {
+	f.calls = append(f.calls, "external:"+name+":"+composeFile)
+	return f.externalVolumes, f.externalErr
 }
 
 func (f *fakeCompose) ProjectContainerStates(_ context.Context, name string) ([]docker.ContainerState, error) {
@@ -264,6 +271,7 @@ func TestDeployLifecycleRejectsUpstreamDefaultCredentials(t *testing.T) {
 
 func TestStartLifecycleUsesRuntimeWithoutRebuild(t *testing.T) {
 	path := checkout(t)
+	writeBuildArtifacts(t, path)
 	builder := &fakeCompose{}
 	runtime := &fakeCompose{}
 	p := testProvider(path, builder, runtime)
@@ -287,7 +295,7 @@ func TestStopLifecycleRequiresExistingProject(t *testing.T) {
 	p := testProvider(path, builder, runtime)
 
 	err := p.Stop(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "no Adaptix compose project") {
+	if err == nil || !strings.Contains(err.Error(), "no Adaptix runtime in compose project") {
 		t.Fatalf("Stop error = %v", err)
 	}
 	for _, call := range runtime.calls {
@@ -300,13 +308,16 @@ func TestStopLifecycleRequiresExistingProject(t *testing.T) {
 func TestStopLifecycleStopsExistingProject(t *testing.T) {
 	path := checkout(t)
 	builder := &fakeCompose{}
-	runtime := &fakeCompose{containers: []string{"container-id"}}
+	runtime := &fakeCompose{
+		containers:      []string{"container-id"},
+		containerStates: []docker.ContainerState{{Service: RuntimeService}},
+	}
 	p := testProvider(path, builder, runtime)
 
 	if err := p.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	want := []string{"containers:adaptix-test", "stop:adaptix-test:" + path}
+	want := []string{"states:adaptix-test", "stop:adaptix-test:" + path}
 	if !reflect.DeepEqual(runtime.calls, want) {
 		t.Fatalf("runtime calls = %v, want %v", runtime.calls, want)
 	}
@@ -335,22 +346,28 @@ func TestDestroyLifecycleRequiresExistingProject(t *testing.T) {
 func TestDestroyLifecycleRemovesAllProfilesAndRetiredVolumes(t *testing.T) {
 	path := checkout(t)
 	builder := &fakeCompose{}
-	runtime := &fakeCompose{containers: []string{"container-id"}}
+	runtime := &fakeCompose{
+		containers:      []string{"container-id"},
+		containerStates: []docker.ContainerState{{Service: RuntimeService}},
+	}
 	p := testProvider(path, builder, runtime)
 
 	if err := p.Destroy(context.Background()); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
-	wantBuilder := []string{"down:adaptix-test:" + path + ":volumes"}
+	wantBuilder := []string{
+		"down:adaptix-test:" + path + ":volumes",
+		"external:adaptix-test:" + path,
+	}
 	if !reflect.DeepEqual(builder.calls, wantBuilder) {
 		t.Fatalf("builder calls = %v, want %v", builder.calls, wantBuilder)
 	}
 	wantRuntime := []string{
-		"containers:adaptix-test",
-		"volumes:adaptix-test",
+		"states:adaptix-test",
 		"down:adaptix-test:" + path + ":volumes",
 		"containers:adaptix-test",
-		"remove-retired:adaptix-test:" + path,
+		"external:adaptix-test:" + path,
+		"volumes:adaptix-test",
 	}
 	if !reflect.DeepEqual(runtime.calls, wantRuntime) {
 		t.Fatalf("runtime calls = %v, want %v", runtime.calls, wantRuntime)
@@ -362,6 +379,7 @@ func TestDestroyLifecycleRejectsContainersLeftBehind(t *testing.T) {
 	builder := &fakeCompose{keepContainersAfterDown: true}
 	runtime := &fakeCompose{
 		containers:              []string{"container-id"},
+		containerStates:         []docker.ContainerState{{Service: RuntimeService}},
 		keepContainersAfterDown: true,
 	}
 	p := testProvider(path, builder, runtime)
@@ -381,13 +399,14 @@ func TestDestroyLifecycleRejectsVolumesLeftBehind(t *testing.T) {
 	path := checkout(t)
 	builder := &fakeCompose{}
 	runtime := &fakeCompose{
-		containers:     []string{"container-id"},
-		retiredVolumes: []string{"orphaned"},
+		containers:      []string{"container-id"},
+		containerStates: []docker.ContainerState{{Service: RuntimeService}},
+		volumes:         []string{"orphaned"},
 	}
 	p := testProvider(path, builder, runtime)
 
 	err := p.Destroy(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "volumes still present") {
+	if err == nil || !strings.Contains(err.Error(), "non-external volumes remain") {
 		t.Fatalf("Destroy error = %v", err)
 	}
 }
@@ -501,5 +520,56 @@ func TestProjectExistsValidatesCheckout(t *testing.T) {
 	}
 	if len(runtime.calls) != 0 {
 		t.Fatalf("Docker queried despite invalid checkout: %v", runtime.calls)
+	}
+}
+
+func TestStartLifecycleRejectsUpstreamDefaultCredentials(t *testing.T) {
+	path := checkout(t)
+	dist := writeBuildArtifacts(t, path)
+	profile := "Teamserver:\n  interface: \"0.0.0.0\"\n  port: 4321\n  password: \"pass\"\n"
+	if err := os.WriteFile(filepath.Join(dist, "profile.yaml"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &fakeCompose{}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	err := p.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refusing to start Adaptix runtime") {
+		t.Fatalf("Start error = %v", err)
+	}
+	if len(runtime.calls) != 0 {
+		t.Fatalf("runtime started with default credentials: %v", runtime.calls)
+	}
+}
+
+func TestDestroyLifecyclePreservesBuilderOnlyExternalVolume(t *testing.T) {
+	path := checkout(t)
+	builder := &fakeCompose{externalVolumes: map[string]bool{"archive": true}}
+	runtime := &fakeCompose{
+		containers:      []string{"container-id"},
+		containerStates: []docker.ContainerState{{Service: RuntimeService}},
+		volumes:         []string{"archive"},
+	}
+	p := testProvider(path, builder, runtime)
+
+	if err := p.Destroy(context.Background()); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+}
+
+func TestProjectExistsIgnoresVolumesAndForeignContainers(t *testing.T) {
+	path := checkout(t)
+	runtime := &fakeCompose{
+		volumes:         []string{"foreign-volume"},
+		containerStates: []docker.ContainerState{{Service: "postgres"}},
+	}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	exists, err := p.ProjectExists(context.Background())
+	if err != nil {
+		t.Fatalf("ProjectExists: %v", err)
+	}
+	if exists {
+		t.Fatal("ProjectExists treated foreign namespace resources as Adaptix ownership")
 	}
 }

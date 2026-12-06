@@ -98,7 +98,7 @@ Keys:
 | `timeout` | Seconds allowed for the stop command; the same value is the SIGTERM grace period before SIGKILL, capped at 5 seconds. Defaults to 30. |
 | `log_path` | Optional log file for start-command output. Defaults to `<name>.log` beside the provider YAML; a leading `~` is expanded. |
 
-Exec providers do not support listener, callback, or payload operations. The standalone `c4 start` and `c4 stop` commands do not operate on exec providers.
+Exec providers do not support listener, callback, or payload operations. The standalone `c4 start` and `c4 stop` commands do not operate on exec providers. If an exec provider's stored name collides with a native provider (for example an existing wrapper named `adaptix`), use `exec/<name>` with `deploy`, `destroy`, or `status` to select the wrapper without renaming it or losing its process-tracking files.
 
 ### Exec-provider process tracking
 
@@ -136,7 +136,7 @@ Use `c4 <command> --help` for subcommands and flags.
 | `c4 deploy <c2> [--name <instance>]` | For `mythic`, run `docker compose -p <instance> -f <compose file> up -d`; the instance defaults to `mythic`. For `adaptix`, build and extract the server/extenders, validate the generated files, rebuild the runtime image, and start it; the instance defaults to `adaptix`. For an exec provider, run its configured `start` command detached. `--name` has no effect for exec providers. |
 | `c4 start <mythic\|adaptix> [--name <instance>]` | Run `docker compose -p <instance> up -d` for the configured Compose files without rebuilding Adaptix. |
 | `c4 stop <mythic\|adaptix> [--name <instance>]` | Run `docker compose -p <instance> stop` after verifying the project exists. Containers, volumes, and data are kept. |
-| `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For `adaptix`, tear down both Compose profiles and volumes while keeping the source checkout and `server-dist` files. For an exec provider, run its configured teardown after confirmation. |
+| `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For `adaptix`, tear down both Compose profiles and their managed volumes while keeping the source checkout and `server-dist` files; retired volumes whose ownership cannot be proven are reported rather than deleted. For an exec provider, run its configured teardown after confirmation. |
 | `c4 status [c2] [--name <instance>]` | Show Mythic, Adaptix, and exec-provider status, or filter by exact name. `--name` selects the Compose project for lifecycle providers. When requested directly, `sliver` and `havoc` include hard-coded native-provider `Not configured` rows even when an exec provider of the same name is configured. |
 | `c4 listener list [c2]` | List Mythic C2 profiles. Only `mythic` is supported. |
 | `c4 listener start <name> [--c2 mythic]` | Start a Mythic C2 profile by name, creating it when absent. |
@@ -161,9 +161,9 @@ Use `c4 <command> --help` for subcommands and flags.
 ### Adaptix lifecycle details
 
 - `deploy adaptix` runs the upstream `build-server-ext` profile to compile the server and extenders, verifies the extracted files and generated profile in `AdaptixServer/server-dist`, then rebuilds and starts the `runtime` profile. Rebuilding is explicit because `docker compose up` by itself can reuse a stale runtime image after `server-dist` changes.
-- `start adaptix` starts the existing runtime without rebuilding it. `stop adaptix` uses `docker compose stop`, keeping containers, networks, volumes, checkout data, and generated files.
-- `destroy adaptix` brings down both runtime and build profiles with `down -v`, verifies no project containers remain, removes retired non-external volumes, and leaves the source checkout plus generated `server-dist` files in place.
-- Deploy validates the generated teamserver profile and refuses missing credentials, invalid ports, and the exact upstream sample passwords. Edit `AdaptixServer/profile.yaml` in the checkout before deploying.
+- `start adaptix` starts the existing runtime without rebuilding it, after applying the same generated-profile credential checks as deployment. `stop adaptix` uses `docker compose stop`, keeping containers, networks, volumes, checkout data, and generated files.
+- `destroy adaptix` brings down both runtime and build profiles with `down -v`, verifies no project containers remain, and leaves the source checkout plus generated `server-dist` files in place. It never deletes a volume merely because the volume carries the project label: external volumes from either profile are preserved, and other leftovers are reported for manual review because labels prove namespace rather than checkout ownership.
+- Deploy and start validate the generated teamserver profile and refuse missing credentials, invalid ports, and the exact upstream sample passwords. Edit `AdaptixServer/profile.yaml` in the checkout before deploying.
 - Upstream AdaptixC2 uses fixed container names and host networking. Only one Adaptix runtime can run on a Docker host at a time even when c4 project names differ; `--name` selects an instance name, it does not make concurrent Adaptix runtimes possible.
 
 ### Detection and `--apply`
