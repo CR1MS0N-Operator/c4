@@ -171,22 +171,15 @@ func (p *MythicProvider) Destroy(ctx context.Context) error {
 	}
 	// down -v removes only volumes declared in the current compose file;
 	// retired volumes still carrying the project label are removed
-	// explicitly, and anything left behind is a teardown failure, not a
-	// quiet success.
-	remaining, err := dm.ProjectVolumes(ctx, p.name)
+	// explicitly — except volumes the effective compose model declares
+	// external, which survive teardown by design — and anything left behind
+	// is a teardown failure, not a quiet success.
+	remaining, err := dm.RemoveRetiredVolumes(ctx, p.name, p.cfg.LocalPath)
 	if err != nil {
-		return fmt.Errorf("verify mythic compose project %q volumes after teardown: %w", p.name, err)
+		return fmt.Errorf("clean up leftover volumes of mythic compose project %q: %w", p.name, err)
 	}
 	if len(remaining) > 0 {
-		if rmErr := dm.RemoveVolumes(ctx, remaining); rmErr != nil {
-			return fmt.Errorf("remove leftover volumes of mythic compose project %q: %w", p.name, rmErr)
-		}
-		if remaining, err = dm.ProjectVolumes(ctx, p.name); err != nil {
-			return fmt.Errorf("verify mythic compose project %q volumes after teardown: %w", p.name, err)
-		}
-		if len(remaining) > 0 {
-			return fmt.Errorf("destroy mythic compose project %q: volumes still present after teardown: %s", p.name, strings.Join(remaining, ", "))
-		}
+		return fmt.Errorf("destroy mythic compose project %q: volumes still present after teardown: %s", p.name, strings.Join(remaining, ", "))
 	}
 	return nil
 }

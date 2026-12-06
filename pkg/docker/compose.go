@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ComposeManager shells out to the docker compose CLI for lifecycle operations.
@@ -285,6 +287,83 @@ func (m *ComposeManager) ProjectVolumes(ctx context.Context, name string) ([]str
 }
 
 // Ps returns the process status for the named project.
+// composeVolumeModel is the slice of docker compose config output relevant
+// to teardown policy: the resolved docker name and externality of each
+// declared volume.
+type composeVolumeModel struct {
+	Volumes map[string]struct {
+		Name     string `yaml:"name"`
+		External bool   `yaml:"external"`
+	} `yaml:"volumes"`
+}
+
+// externalVolumes resolves the effective compose model — overrides included —
+// and returns the docker-level names of volumes declared external. Compose
+// preserves external volumes across teardown by design, but a volume created
+// earlier as a managed one still carries the project label, so the label
+// alone must never mark one for deletion.
+func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
+	args := append([]string{"-p", name}, fileArgs(composeFile)...)
+	args = append(args, "config")
+	out, err := m.run(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("resolve compose model for %q: %w", name, err)
+	}
+	var model composeVolumeModel
+	if err := yaml.Unmarshal([]byte(out), &model); err != nil {
+		return nil, fmt.Errorf("parse compose model for %q: %w", name, err)
+	}
+	external := map[string]bool{}
+	for key, v := range model.Volumes {
+		if !v.External {
+			continue
+		}
+		name := v.Name
+		if name == "" {
+			name = key
+		}
+		external[name] = true
+	}
+	return external, nil
+}
+
+// RemoveRetiredVolumes deletes project-labeled volumes still present after
+// down -v: volumes the current compose file no longer declares are not
+// compose's job, but they carry the project label and belong to the project.
+// Volumes the effective compose model declares external are excluded from
+// both removal and the remaining-set it returns, because the operator
+// declared them to survive teardown. A failure to resolve the model skips
+// removal entirely — externality is then unknown and deletion would be a
+// guess.
+func (m *ComposeManager) RemoveRetiredVolumes(ctx context.Context, name, composeFile string) ([]string, error) {
+	external, err := m.externalVolumes(ctx, name, composeFile)
+	if err != nil {
+		return nil, err
+	}
+	filter := func(volumes []string) []string {
+		var out []string
+		for _, v := range volumes {
+			if !external[v] {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	present, err := m.ProjectVolumes(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	var rmErr error
+	if remove := filter(present); len(remove) > 0 {
+		rmErr = m.RemoveVolumes(ctx, remove)
+	}
+	after, err := m.ProjectVolumes(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return filter(after), rmErr
+}
+
 // RemoveVolumes deletes the named docker volumes. Volumes are only ever
 // passed here after their compose project label confirmed ownership, and
 // docker itself refuses removal of a volume a container still uses.

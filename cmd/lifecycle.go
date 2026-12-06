@@ -19,7 +19,7 @@ type composeControl interface {
 	Stop(ctx context.Context, name, composeFile string) error
 	ProjectContainers(ctx context.Context, name string) ([]string, error)
 	ProjectVolumes(ctx context.Context, name string) ([]string, error)
-	RemoveVolumes(ctx context.Context, volumes []string) error
+	RemoveRetiredVolumes(ctx context.Context, name, composeFile string) ([]string, error)
 	MountsInUse(ctx context.Context, path string) (bool, error)
 }
 

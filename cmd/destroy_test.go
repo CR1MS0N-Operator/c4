@@ -28,6 +28,9 @@ type fakeCompose struct {
 	// declares. removedVolumes records explicit RemoveVolumes calls.
 	volumesAfterDown []string
 	removedVolumes   []string
+	// externalVolumes scripts docker names the compose model declares
+	// external; they must survive teardown.
+	externalVolumes map[string]bool
 }
 
 func (f *fakeCompose) Up(_ context.Context, _, _ string) error   { return nil }
@@ -49,13 +52,30 @@ func (f *fakeCompose) ProjectVolumes(_ context.Context, _ string) ([]string, err
 	return f.volumes, nil
 }
 
-func (f *fakeCompose) RemoveVolumes(_ context.Context, volumes []string) error {
-	f.removedVolumes = append(f.removedVolumes, volumes...)
+// RemoveRetiredVolumes mirrors the shared policy: volumes the compose model
+// declares external (scripted in externalVolumes) are neither removed nor
+// reported remaining.
+func (f *fakeCompose) RemoveRetiredVolumes(_ context.Context, _, _ string) ([]string, error) {
+	filter := func(volumes []string) []string {
+		var out []string
+		for _, v := range volumes {
+			if !f.externalVolumes[v] {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	present := f.volumes
+	if f.downCalled && f.volumesAfterDown != nil {
+		present = f.volumesAfterDown
+	}
+	remove := filter(present)
+	f.removedVolumes = append(f.removedVolumes, remove...)
 	if f.volumesAfterDown != nil {
 		var kept []string
 		for _, v := range f.volumesAfterDown {
 			drop := false
-			for _, r := range volumes {
+			for _, r := range remove {
 				if v == r {
 					drop = true
 				}
@@ -66,7 +86,11 @@ func (f *fakeCompose) RemoveVolumes(_ context.Context, volumes []string) error {
 		}
 		f.volumesAfterDown = kept
 	}
-	return nil
+	after := f.volumes
+	if f.downCalled && f.volumesAfterDown != nil {
+		after = f.volumesAfterDown
+	}
+	return filter(after), nil
 }
 func (f *fakeCompose) MountsInUse(_ context.Context, _ string) (bool, error) {
 	f.mountCalls++
@@ -101,7 +125,7 @@ func TestDestroyMythicPipedAnswers(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if !cc.downCalled || !cc.downVolumes {
@@ -118,7 +142,7 @@ func TestDestroyMythicPurgeDeclined(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); err != nil {
@@ -134,7 +158,7 @@ func TestDestroyMythicUnterminatedYes(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
@@ -152,7 +176,7 @@ func TestDestroyMythicNonexistentProject(t *testing.T) {
 
 	cc := &fakeCompose{containers: nil}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	err := destroyMythic(cc, "/nonexistent", dataDir, "typo-name", true, reader)
+	err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "typo-name", true, reader)
 	if err == nil {
 		t.Fatal("expected error for nonexistent project, got nil")
 	}
@@ -173,7 +197,7 @@ func TestDestroyMythicPurgeSkippedWhenMounted(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}, mountsInUse: true}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); err != nil {
@@ -202,7 +226,7 @@ func TestDestroyMythicLeftoverVolumes(t *testing.T) {
 	// survive because leftover volumes alone never prove it belongs to this
 	// project.
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if !cc.downCalled || !cc.downVolumes {
@@ -222,7 +246,7 @@ func TestPurgeRechecksMountsAfterConfirmation(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}, mountSeq: []bool{false, true}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if cc.mountCalls < 2 {
@@ -263,7 +287,7 @@ func TestDestroyMythicRemovesRetiredVolumes(t *testing.T) {
 		volumesAfterDown: []string{"mythic_postgres"},
 	}
 	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
-	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if len(cc.removedVolumes) != 1 || cc.removedVolumes[0] != "mythic_postgres" {
@@ -281,7 +305,7 @@ func TestPurgeSkippedForBlankDataDir(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", "", "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return "", nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(wd, "mythic.db")); err != nil {
@@ -337,5 +361,64 @@ func TestMythicDataDirFollowsSymlinkBeforeDotDot(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("mythicDataDir = %q, want %q (symlink followed before ..)", got, want)
+	}
+}
+
+// TestDestroyMythicPreservesExternalVolumes covers a volume converted from
+// managed to external: it still carries the project label, but the operator
+// declared it to survive teardown, so neither removal nor the leftover
+// report may include it.
+func TestDestroyMythicPreservesExternalVolumes(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "mythic-data")
+	cc := &fakeCompose{
+		containers:       []string{"abc123"},
+		volumes:          []string{"mythic_postgres"},
+		volumesAfterDown: []string{"mythic_postgres"},
+		externalVolumes:  map[string]bool{"mythic_postgres": true},
+	}
+	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
+	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
+	}
+	if len(cc.removedVolumes) != 0 {
+		t.Fatalf("external volume removed: %v", cc.removedVolumes)
+	}
+}
+
+// TestDestroyResolvesDataDirOnlyAfterTeardown covers an unreadable data
+// path: resolution failing must not block the Docker teardown, because the
+// purge is optional and local while the compose project is the operator's
+// actual target.
+func TestDestroyResolvesDataDirOnlyAfterTeardown(t *testing.T) {
+	cc := &fakeCompose{containers: []string{"abc123"}}
+	resolved := false
+	resolver := func() (string, error) {
+		resolved = true
+		return "", os.ErrPermission
+	}
+	reader := bufio.NewReader(strings.NewReader("y\n"))
+	if err := destroyMythic(cc, "/nonexistent", resolver, "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic must not fail on data path resolution: %v", err)
+	}
+	if !cc.downCalled {
+		t.Fatal("docker teardown blocked by host path resolution")
+	}
+	if !resolved {
+		t.Fatal("purge-eligible branch never resolved the data directory")
+	}
+}
+
+// TestDestroySkipsResolutionWhenNoContainers covers the volume-only branch:
+// with no containers at lookup the purge is never offered, so the data path
+// must not even be resolved.
+func TestDestroySkipsResolutionWhenNoContainers(t *testing.T) {
+	cc := &fakeCompose{volumes: []string{"mythic_postgres"}}
+	resolver := func() (string, error) {
+		t.Fatal("data directory resolved in volume-only teardown")
+		return "", nil
+	}
+	reader := bufio.NewReader(strings.NewReader("y\n"))
+	if err := destroyMythic(cc, "/nonexistent", resolver, "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
 	}
 }
