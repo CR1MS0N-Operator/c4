@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -559,10 +560,16 @@ func tokenCarriers(token string) []string {
 // the process group, so Deploy must kill the untrackable child and report
 // failure instead of recording a group Destroy could never signal.
 func TestDeployEnvScrubbingLauncherRolledBack(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group verification is Linux-only")
+	}
 	dir := t.TempDir()
-	// The exec'd replacement's argv is just "sleep 31" (env drops itself), so
-	// a distinctive duration makes the /proc scan exact and collision-free.
-	p := writeSvc(t, dir, "svc", "exec env -i sleep 31", "")
+	// The shell records its own pid before exec'ing the scrubbed replacement;
+	// exec preserves the pid, so the file names the exact child this test
+	// started and no host-wide process scan is needed.
+	pidFile := filepath.Join(dir, "child.pid")
+	start := "echo $$ > '" + pidFile + "'; exec env -i sleep 31"
+	p := writeSvc(t, dir, "svc", start, "")
 
 	holds, detail := probeScrubbingPremise(t)
 	if !holds {
@@ -579,36 +586,68 @@ func TestDeployEnvScrubbingLauncherRolledBack(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(dir, "svc.pid")); !os.IsNotExist(statErr) {
 		t.Fatal("pid file written for an unverifiable group")
 	}
+	child := readRecordedPid(t, pidFile)
 	deadline := time.Now().Add(3 * time.Second)
-	for procCmdlineExists("sleep\x0031") && time.Now().Before(deadline) {
+	for pidAlive(child) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if procCmdlineExists("sleep\x0031") {
-		t.Fatal("scrubbed child survived rollback")
+	if pidAlive(child) {
+		t.Fatalf("scrubbed child pid %d survived rollback", child)
 	}
+}
+
+// readRecordedPid reads a pid a start command recorded with echo $$.
+func readRecordedPid(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && pid > 0 {
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no pid recorded at %s", path)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// pidAlive reports whether a process with the given pid exists.
+func pidAlive(pid int) bool {
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return err == nil
 }
 
 // TestDeployEnvScrubbingWithStopCommandSucceeds covers the same launcher with
 // a configured stop command: teardown is the stop command's job, so Deploy
 // succeeds but records no unverifiable pid file.
 func TestDeployEnvScrubbingWithStopCommandSucceeds(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group verification is Linux-only")
+	}
 	dir := t.TempDir()
-	p := writeSvc(t, dir, "svc", "exec env -i sleep 32", "true")
+	pidFile := filepath.Join(dir, "child.pid")
+	start := "echo $$ > '" + pidFile + "'; exec env -i sleep 32"
+	p := writeSvc(t, dir, "svc", start, "true")
 	defer func() {
-		// best-effort cleanup of the scrubbed sleep (argv is just "sleep 32")
-		entries, _ := os.ReadDir("/proc")
-		for _, en := range entries {
-			raw, err := os.ReadFile(filepath.Join("/proc", en.Name(), "cmdline"))
-			if err != nil {
-				continue
-			}
-			if strings.TrimRight(string(raw), "\x00") == "sleep\x0032" {
-				if pid, err := strconv.Atoi(en.Name()); err == nil {
-					if proc, err := os.FindProcess(pid); err == nil {
-						_ = proc.Kill()
-					}
-				}
-			}
+		// Kill exactly the child this test started: matching host-wide by
+		// command line could terminate a parallel run's process instead.
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			return
+		}
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil || !strings.HasPrefix(string(cmdline), "sleep\x00") {
+			return
+		}
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Kill()
 		}
 	}()
 	holds, detail := probeScrubbingPremise(t)
