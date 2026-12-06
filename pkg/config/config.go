@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -55,6 +56,9 @@ type DockerConfig struct {
 	ComposeDir string `mapstructure:"compose_dir"`
 }
 
+// DefaultDockerSocket is the default Docker daemon socket as a DOCKER_HOST URL.
+const DefaultDockerSocket = "unix:///var/run/docker.sock"
+
 // DefaultConfig returns a Config populated with safe defaults.
 func DefaultConfig() *Config {
 	home, err := os.UserHomeDir()
@@ -78,7 +82,7 @@ func DefaultConfig() *Config {
 			Version:      "latest",
 		},
 		Docker: DockerConfig{
-			Socket:     "/var/run/docker.sock",
+			Socket:     DefaultDockerSocket,
 			ComposeDir: filepath.Join(dataDir, "compose"),
 		},
 	}
@@ -109,7 +113,7 @@ data_dir = "~/.c4/data/mythic"
 version = "latest"
 
 [docker]
-socket = "/var/run/docker.sock"
+socket = "unix:///var/run/docker.sock"
 compose_dir = "~/.c4/data/compose"
 `
 
@@ -127,7 +131,47 @@ func Load(path string) (*Config, error) {
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
+	if err := cfg.expandPaths(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// ExpandPath expands a leading "~" or "~/" to the user's home directory.
+// Other values (absolute, relative, URLs) are returned unchanged.
+func ExpandPath(path string) (string, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot expand %q: unable to determine home directory: %w", path, err)
+		}
+		if path == "~" {
+			return home, nil
+		}
+		return filepath.Join(home, path[2:]), nil
+	}
+	return path, nil
+}
+
+// expandPaths expands "~" in every path-valued field so downstream tooling
+// (docker compose, os.Stat) never sees a literal tilde.
+func (c *Config) expandPaths() error {
+	var err error
+	expand := func(dst *string) {
+		if err != nil || *dst == "" {
+			return
+		}
+		*dst, err = ExpandPath(*dst)
+	}
+	expand(&c.Defaults.DataDir)
+	expand(&c.Mythic.LocalPath)
+	expand(&c.Mythic.DataDir)
+	expand(&c.Mythic.CAFile)
+	expand(&c.Docker.ComposeDir)
+	if err != nil {
+		return fmt.Errorf("invalid config path: %w", err)
+	}
+	return nil
 }
 
 // Set updates a single key in the config file at path, keeping every other

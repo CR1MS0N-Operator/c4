@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/spf13/cobra"
 )
@@ -18,14 +17,10 @@ var deployCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
-		instanceName, _ := cmd.Flags().GetString("name")
-		if instanceName == "" {
-			instanceName = c2
-		}
-
 		switch c2 {
 		case "mythic":
-			return deployMythic(instanceName)
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return deployMythic(mythicProject(nameFlag, c2))
 		default:
 			return deployExec(c2)
 		}
@@ -33,18 +28,13 @@ var deployCmd = &cobra.Command{
 }
 
 func deployMythic(name string) error {
-	if rootConfig == nil {
-		return fmt.Errorf("config not loaded")
-	}
-
-	localPath := rootConfig.Mythic.LocalPath
-	if localPath == "" {
-		return fmt.Errorf("mythic.local_path not set in config")
+	dm, localPath, err := mythicCompose()
+	if err != nil {
+		return err
 	}
 
 	rootLogger.Info().Str("name", name).Str("path", localPath).Msg("starting Mythic")
 
-	dm := docker.NewComposeManager(rootConfig.Docker.Socket, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 

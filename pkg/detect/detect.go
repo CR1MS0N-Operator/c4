@@ -27,12 +27,12 @@ import (
 
 // DetectionResult describes a C2 framework discovered on the system.
 type DetectionResult struct {
-	Name       string       `json:"name"`
+	Name       string        `json:"name"`
 	Type       provider.Type `json:"type"`
-	Path       string       `json:"path,omitempty"`
-	Running    bool         `json:"running"`
-	Port       int          `json:"port,omitempty"`
-	Confidence float64      `json:"confidence"` // 0.0–1.0
+	Path       string        `json:"path,omitempty"`
+	Running    bool          `json:"running"`
+	Port       int           `json:"port,omitempty"`
+	Confidence float64       `json:"confidence"` // 0.0–1.0
 }
 
 // Runner runs the detection scans and returns results.
@@ -224,7 +224,7 @@ func (r *Runner) checkExecProviders() []DetectionResult {
 		name := strings.TrimSuffix(e.Name(), ".yaml")
 		results = append(results, DetectionResult{
 			Name: name, Type: provider.TypeExec,
-			Path: filepath.Join(provDir, e.Name()),
+			Path:    filepath.Join(provDir, e.Name()),
 			Running: false, Confidence: 1.0,
 		})
 	}

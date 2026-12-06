@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/spf13/cobra"
 )
 
@@ -19,38 +18,35 @@ var startCmd = &cobra.Command{
 		c2 := args[0]
 		switch c2 {
 		case "mythic":
-			return startMythic()
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return startMythic(mythicProject(nameFlag, c2))
 		default:
 			return fmt.Errorf("unknown C2: %q (supported: mythic)", c2)
 		}
 	},
 }
 
-func startMythic() error {
-	if rootConfig == nil {
-		return fmt.Errorf("config not loaded")
+func startMythic(name string) error {
+	dm, localPath, err := mythicCompose()
+	if err != nil {
+		return err
 	}
 
-	localPath := rootConfig.Mythic.LocalPath
-	if localPath == "" {
-		return fmt.Errorf("mythic.local_path not set in config")
-	}
+	rootLogger.Info().Str("name", name).Str("path", localPath).Msg("starting Mythic")
 
-	rootLogger.Info().Str("path", localPath).Msg("starting Mythic")
-
-	dm := docker.NewComposeManager(rootConfig.Docker.Socket, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	if err := dm.UpDir(ctx, localPath); err != nil {
+	if err := dm.Up(ctx, name, localPath); err != nil {
 		return fmt.Errorf("starting Mythic: %w", err)
 	}
 
-	fmt.Printf("Mythic started\n")
+	fmt.Printf("Mythic '%s' started\n", name)
 	fmt.Printf("  Web UI: https://127.0.0.1:7443\n")
 	fmt.Printf("  GraphQL: https://127.0.0.1:7443/graphql/\n")
 	return nil
 }
 
 func init() {
+	startCmd.Flags().String("name", "", "instance name (defaults to c2 name)")
 }

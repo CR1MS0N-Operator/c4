@@ -28,7 +28,7 @@ Inspect Mythic listeners, callbacks, and payloads through its GraphQL API. Disco
 
 TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. Command results retain their own output formats; `--json` is a logging flag, not a universal JSON response mode.
 
-**Current scope:** Mythic and generic exec providers are implemented; there is no dedicated Sliver provider. Mythic's `destroy` command is not yet implemented—use `c4 stop mythic` to stop its Compose project, not to erase its data. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+**Current scope:** Mythic and generic exec providers are implemented; there is no dedicated Sliver provider. `c4 destroy mythic` brings the Compose project down with its volumes and offers to purge the Mythic data directory. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
 
 ## Get started
 

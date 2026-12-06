@@ -1,0 +1,340 @@
+package docker
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNormalizeSocket(t *testing.T) {
+	cases := map[string]string{
+		"":                            "",
+		"/var/run/docker.sock":        "unix:///var/run/docker.sock",
+		"unix:///var/run/docker.sock": "unix:///var/run/docker.sock",
+		"tcp://localhost:2375":        "tcp://localhost:2375",
+		"ssh://user@host":             "ssh://user@host",
+		// Schemeless values are TCP endpoints in docker's own parsing, bare
+		// hostnames included: docker supplies its default port for them.
+		"localhost:2375":    "tcp://localhost:2375",
+		"192.168.1.10:2376": "tcp://192.168.1.10:2376",
+		"[::1]:2375":        "tcp://[::1]:2375",
+		"localhost":         "tcp://localhost",
+		"docker.sock":       "tcp://docker.sock",
+		// Values that cannot be hostnames stay unix sockets: absolute paths
+		// and relative paths written with a separator.
+		"./relative.sock": "unix://./relative.sock",
+		"run/docker.sock": "unix://run/docker.sock",
+		"host:notaport":   "tcp://host:notaport",
+	}
+	for in, want := range cases {
+		if got := normalizeSocket(in); got != want {
+			t.Errorf("normalizeSocket(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestComposeFilesDirDiscovery(t *testing.T) {
+	dir := t.TempDir()
+
+	// compose.yaml wins over docker-compose.yml per the compose spec.
+	for _, name := range []string{"compose.yaml", "docker-compose.yml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("services: {}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := ComposeFiles(dir)
+	if len(files) == 0 || files[0] != filepath.Join(dir, "compose.yaml") {
+		t.Fatalf("ComposeFiles base = %v, want compose.yaml first", files)
+	}
+
+	// docker-compose.yaml-only install must be discovered too.
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, "docker-compose.yaml"), []byte("services: {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files = ComposeFiles(dir2)
+	if len(files) != 1 || files[0] != filepath.Join(dir2, "docker-compose.yaml") {
+		t.Fatalf("ComposeFiles = %v, want docker-compose.yaml", files)
+	}
+}
+
+func TestComposeFilesOverrideIncluded(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"compose.yaml", "compose.override.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("services: {}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := ComposeFiles(dir)
+	if len(files) != 2 {
+		t.Fatalf("ComposeFiles = %v, want base + override", files)
+	}
+	if files[1] != filepath.Join(dir, "compose.override.yaml") {
+		t.Fatalf("override = %q, want compose.override.yaml", files[1])
+	}
+}
+
+func TestComposeFilesExplicitFile(t *testing.T) {
+	// A file path is used as-is; no override discovery applies.
+	got := ComposeFiles("/some/path/custom.yml")
+	if len(got) != 1 || got[0] != "/some/path/custom.yml" {
+		t.Fatalf("ComposeFiles(file) = %v", got)
+	}
+}
+
+func TestComposeFilesMissingDir(t *testing.T) {
+	// A directory without compose files falls back to compose.yaml so the
+	// error surfaces from docker compose itself.
+	dir := t.TempDir()
+	got := ComposeFiles(dir)
+	if len(got) != 1 || got[0] != filepath.Join(dir, "compose.yaml") {
+		t.Fatalf("ComposeFiles(empty dir) = %v", got)
+	}
+}
+
+// TestComposeFilesPrecedenceMatchesDocker pins the discovery order measured
+// against docker compose itself: within the legacy family .yml beats .yaml,
+// and override files prefer .yml within each family, modern before legacy.
+func TestComposeFilesPrecedenceMatchesDocker(t *testing.T) {
+	cases := []struct {
+		files        []string
+		wantBase     string
+		wantOverride string
+	}{
+		{[]string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}, "compose.yaml", ""},
+		{[]string{"compose.yml", "docker-compose.yaml"}, "compose.yml", ""},
+		{[]string{"docker-compose.yaml", "docker-compose.yml"}, "docker-compose.yml", ""},
+		{[]string{"compose.yaml", "compose.override.yaml", "compose.override.yml"}, "compose.yaml", "compose.override.yml"},
+		{[]string{"compose.yaml", "compose.override.yaml", "docker-compose.override.yml"}, "compose.yaml", "compose.override.yaml"},
+		{[]string{"docker-compose.yml", "docker-compose.override.yaml", "docker-compose.override.yml"}, "docker-compose.yml", "docker-compose.override.yml"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		for _, f := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte("services: {}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := ComposeFiles(dir)
+		if got[0] != filepath.Join(dir, c.wantBase) {
+			t.Errorf("%v: base = %s, want %s", c.files, filepath.Base(got[0]), c.wantBase)
+		}
+		var override string
+		if len(got) > 1 {
+			override = filepath.Base(got[1])
+		}
+		if override != c.wantOverride {
+			t.Errorf("%v: override = %q, want %q", c.files, override, c.wantOverride)
+		}
+	}
+}
+
+// TestRelativeMountTargetOverlap covers a relative data_dir compared with
+// docker's absolute mount sources: equal, parent and child mounts must all be
+// detected once the target is resolved from the working directory.
+func TestRelativeMountTargetOverlap(t *testing.T) {
+	wd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wd, "shared", "db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(wd)
+
+	target, err := resolveMountTarget("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realWd, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != filepath.Join(realWd, "shared") {
+		t.Fatalf("resolveMountTarget = %q, want absolute %q", target, filepath.Join(realWd, "shared"))
+	}
+	for _, src := range []string{
+		filepath.Join(realWd, "shared"),       // equal
+		filepath.Join(realWd, "shared", "db"), // child mount
+		realWd,                                // parent mount
+	} {
+		if !pathsOverlap(target, src) {
+			t.Errorf("pathsOverlap(%q, %q) = false, want true", target, src)
+		}
+	}
+	if pathsOverlap(target, filepath.Join(realWd, "shared-other")) {
+		t.Error("sibling with shared prefix wrongly treated as overlapping")
+	}
+}
+
+func TestParseExternalVolumeFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := dir + "/" + name
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	base := write("compose.yaml", `services:
+  db:
+    image: x
+volumes:
+  managed:
+  converted:
+    external: true
+    name: proj_converted
+  implicit:
+    external: true
+`)
+	override := write("compose.override.yaml", `volumes:
+  flipped:
+    external: true
+  converted:
+    external: false
+`)
+	got, err := parseExternalVolumeFiles([]string{base, override})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["proj_converted"] == false {
+		// override flips converted back to managed: must not be external
+	}
+	if got["proj_converted"] {
+		t.Error("override returning converted to managed was not honored")
+	}
+	if !got["implicit"] {
+		t.Error("external volume without explicit name must use the key as docker name")
+	}
+	if !got["flipped"] {
+		t.Error("override-declared external volume missing")
+	}
+	if got["managed"] {
+		t.Error("managed volume must not be external")
+	}
+}
+
+func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
+	dir := t.TempDir()
+	p := dir + "/compose.yaml"
+	os.WriteFile(p, []byte(`volumes:
+  legacy:
+    external:
+      name: realvol
+`), 0o644)
+	got, err := parseExternalVolumeFiles([]string{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["realvol"] {
+		t.Errorf("object-form external name not resolved: %v", got)
+	}
+}
+
+// Regression for warnings in config output: externality resolution must not
+// depend on docker compose config validating the deployment (missing env
+// files, unset variables), because teardown happens long after deploy.
+func TestParseExternalVolumeFilesUnreadable(t *testing.T) {
+	if _, err := parseExternalVolumeFiles([]string{"/nonexistent/compose.yaml"}); err == nil {
+		t.Error("unreadable compose files must surface an error so removal is skipped")
+	}
+}
+
+// Regression for interpolated external names: when the fallback parser runs
+// (deployment env file gone), ${VAR} in a volume name must still resolve
+// through the project .env file, or the external volume is deleted.
+func TestParseExternalVolumeFilesInterpolatesNames(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/compose.yaml", []byte(`volumes:
+  pgdata:
+    external: true
+    name: ${PROJECT}_pgdata
+`), 0o644)
+	os.WriteFile(dir+"/.env", []byte("PROJECT=myproj\n"), 0o644)
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["myproj_pgdata"] {
+		t.Errorf("interpolated external name not resolved: %v", got)
+	}
+}
+
+// Regression for compose-spec interpolation operators: ${VAR:-default} must
+// resolve when unset, and string-valued external flags must coerce after
+// expansion — both arise only in the raw-YAML fallback path.
+func TestInterpolateEnvOperators(t *testing.T) {
+	dir := t.TempDir()
+	env := dir + "/.env"
+	os.WriteFile(env, []byte("SET=fromenv\n"), 0o644)
+	cases := map[string]string{
+		"${UNSET:-def}":   "def",
+		"${UNSET-def}":    "def",
+		"${SET:-def}":     "fromenv",
+		"${SET:+alt}":     "alt",
+		"${UNSET+alt}":    "",
+		"pre_${SET}_post": "pre_fromenv_post",
+		"$SET":            "fromenv",
+		"${UNSET:?err}":   "",
+		"plain":           "plain",
+		"${PARTIAL:-a_b}": "a_b",
+	}
+	for in, want := range cases {
+		if got := interpolateEnv(in, env); got != want {
+			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseExternalVolumeFilesStringFlag(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/compose.yaml", []byte(`volumes:
+  arch:
+    external: ${USE_EXT:-true}
+    name: myarch
+`), 0o644)
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["myarch"] {
+		t.Errorf("string-valued external flag not honored: %v", got)
+	}
+}
+
+// Regression for nested defaults: the matching close brace is found by
+// depth, and the selected default is itself expanded — truncating either
+// leaves a name matching nothing docker holds.
+func TestInterpolateEnvNestedDefaults(t *testing.T) {
+	dir := t.TempDir()
+	env := dir + "/.env"
+	os.WriteFile(env, []byte("INNER=deep\n"), 0o644)
+	cases := map[string]string{
+		"${UNSET:-${INNER}}":          "deep",
+		"${UNSET:-${ALSO_UNSET:-x}}":  "x",
+		"${INNER:-fallback}":          "deep",
+		"${UNSET:-pre_${INNER}_post}": "pre_deep_post",
+	}
+	for in, want := range cases {
+		if got := interpolateEnv(in, env); got != want {
+			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Regression for YAML 1.1 boolean aliases: compose accepts yes/on/y as true
+// for external, so the fallback must honor them or an override using those
+// values silently clears externality and the volume is deleted.
+func TestParseExternalVolumeFilesAliases(t *testing.T) {
+	dir := t.TempDir()
+	for _, alias := range []string{"yes", "on", `"yes"`, `"on"`} {
+		p := dir + "/compose.yaml"
+		os.WriteFile(p, []byte("volumes:\n  arch:\n    external: "+alias+"\n    name: vol_"+strings.NewReplacer(`"`, "").Replace(alias)+"\n"), 0o644)
+		got, err := parseExternalVolumeFiles([]string{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "vol_" + strings.Trim(alias, `"`)
+		if !got[want] {
+			t.Errorf("alias %q not honored as external: %v", alias, got)
+		}
+	}
+}
