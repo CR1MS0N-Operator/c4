@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/spf13/cobra"
@@ -530,5 +531,65 @@ func TestExecDispatchMatchesSlashNamesExactly(t *testing.T) {
 	}
 	if _, err := os.Stat(workerMarker); !os.IsNotExist(err) {
 		t.Fatalf("similarly named worker was selected instead: stat err %v", err)
+	}
+}
+
+type blockingInventoryCompose struct {
+	fakeCompose
+	started chan string
+	release chan struct{}
+}
+
+func (f *blockingInventoryCompose) ProjectContainers(_ context.Context, _ string) ([]string, error) {
+	f.started <- "containers"
+	<-f.release
+	return f.containers, nil
+}
+
+func (f *blockingInventoryCompose) ProjectVolumes(_ context.Context, _ string) ([]string, error) {
+	f.started <- "volumes"
+	<-f.release
+	return f.volumes, nil
+}
+
+func TestDestroyInventoryChecksRunConcurrently(t *testing.T) {
+	cc := &blockingInventoryCompose{
+		fakeCompose: fakeCompose{containers: []string{"abc123"}},
+		started:     make(chan string, 2),
+		release:     make(chan struct{}),
+	}
+	released := false
+	defer func() {
+		if !released {
+			close(cc.release)
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- destroyMythic(cc, "/nonexistent", func() (string, error) { return "", nil }, "mythic", true, bufio.NewReader(strings.NewReader("")))
+	}()
+
+	seen := map[string]bool{}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for len(seen) < 2 {
+		select {
+		case name := <-cc.started:
+			seen[name] = true
+		case <-timer.C:
+			t.Fatalf("inventory checks did not start concurrently; saw %v", seen)
+		}
+	}
+	close(cc.release)
+	released = true
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("destroyMythic: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("destroyMythic did not finish")
 	}
 }
