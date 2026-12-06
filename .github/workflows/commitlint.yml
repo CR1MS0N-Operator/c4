@@ -7,4 +7,4 @@ on:
 
 jobs:
   conventional-commits:
-    uses: CR1MS0N-Operator/.github/.github/workflows/commitlint.yml@main
+    uses: CR1MS0N-Operator/.github/.github/workflows/commitlint.yml@4fe9190401cc6a0436edbf6c73691b31aa2a7bfb # shared commitlint policy
