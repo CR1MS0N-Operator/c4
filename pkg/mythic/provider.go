@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
@@ -16,10 +17,11 @@ import (
 
 // MythicProvider implements the provider.Provider interface for Mythic.
 type MythicProvider struct {
-	name    string
-	cfg     config.C2Config
-	client  *graphql.Client
-	compose composeBackend
+	name         string
+	cfg          config.C2Config
+	client       *graphql.Client
+	compose      composeBackend
+	connectProbe atomic.Pointer[provider.HealthCheckResult]
 }
 
 // NewMythicProvider creates a new Mythic provider instance.
@@ -48,6 +50,8 @@ func endpoint(cfg config.C2Config, port int) string {
 
 // Connect establishes a connection to the Mythic server.
 // For Mythic v3 (Hasura-backed), it uses the x-hasura-admin-secret for auth.
+// The successful connectivity probe is retained for the first Health call so
+// status does not immediately repeat the same operator query.
 func (p *MythicProvider) Connect(ctx context.Context) error {
 	switch {
 	case !p.cfg.SSL && !isLoopback(p.cfg.Host):
@@ -59,9 +63,10 @@ func (p *MythicProvider) Connect(ctx context.Context) error {
 	ep := endpoint(p.cfg, p.cfg.APIPort)
 
 	// Try primary endpoint first (nginx on api_port)
-	client, err := p.tryConnect(ctx, ep)
+	client, probe, err := p.tryConnect(ctx, ep)
 	if err == nil {
 		p.client = client
+		p.connectProbe.Store(probe)
 		return nil
 	}
 
@@ -70,9 +75,10 @@ func (p *MythicProvider) Connect(ctx context.Context) error {
 	if p.cfg.ServerPortFallback && p.cfg.ServerPort > 0 && p.cfg.ServerPort != p.cfg.APIPort {
 		fallbackEp := endpoint(p.cfg, p.cfg.ServerPort)
 		p.warnf("primary endpoint %s failed (%v); falling back to %s (server_port_fallback)", ep, err, fallbackEp)
-		fallbackClient, fbErr := p.tryConnect(ctx, fallbackEp)
+		fallbackClient, fallbackProbe, fbErr := p.tryConnect(ctx, fallbackEp)
 		if fbErr == nil {
 			p.client = fallbackClient
+			p.connectProbe.Store(fallbackProbe)
 			return nil
 		}
 		return fmt.Errorf("primary (%s): %w; fallback (%s): %w", ep, err, fallbackEp, fbErr)
@@ -94,7 +100,7 @@ func isLoopback(host string) bool {
 }
 
 // tryConnect attempts to create a client and verify connectivity.
-func (p *MythicProvider) tryConnect(ctx context.Context, endpoint string) (*graphql.Client, error) {
+func (p *MythicProvider) tryConnect(ctx context.Context, endpoint string) (*graphql.Client, *provider.HealthCheckResult, error) {
 	timeout := 10 * time.Second
 	client, err := graphql.NewClient(endpoint, p.cfg.HasuraSecret, graphql.TLSOptions{
 		CAFile:             p.cfg.CAFile,
@@ -102,47 +108,58 @@ func (p *MythicProvider) tryConnect(ctx context.Context, endpoint string) (*grap
 		InsecureSkipVerify: p.cfg.InsecureSkipVerify,
 	}, timeout)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Verify connectivity with a simple query
-	var resp struct {
-		Data struct {
-			Operator []struct {
-				ID                 int    `json:"id"`
-				Username           string `json:"username"`
-				CurrentOperationID int    `json:"current_operation_id"`
-			} `json:"operator"`
-		} `json:"data"`
-	}
+	var resp meResponse
 	if err := client.Do(ctx, `{ operator { id username current_operation_id } }`, nil, &resp); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(resp.Data.Operator) == 0 {
-		return nil, fmt.Errorf("authenticated but no operators found")
+		return nil, nil, fmt.Errorf("authenticated but no operators found")
 	}
-	return client, nil
+	return client, operatorHealth(resp.Data.Operator[0]), nil
 }
 
 // Disconnect closes the connection to the Mythic server.
 func (p *MythicProvider) Disconnect(_ context.Context) error {
 	p.client = nil
+	p.connectProbe.Store(nil)
 	return nil
+}
+
+type mythicOperator struct {
+	ID                 int    `json:"id"`
+	Username           string `json:"username"`
+	CurrentOperationID int    `json:"current_operation_id"`
 }
 
 // meResponse is used to unmarshal the operator health-check query.
 type meResponse struct {
 	Data struct {
-		Operator []struct {
-			ID                 int    `json:"id"`
-			Username           string `json:"username"`
-			CurrentOperationID int    `json:"current_operation_id"`
-		} `json:"operator"`
+		Operator []mythicOperator `json:"operator"`
 	} `json:"data"`
 }
 
+func operatorHealth(op mythicOperator) *provider.HealthCheckResult {
+	return &provider.HealthCheckResult{
+		Healthy:   true,
+		Message:   fmt.Sprintf("connected as %s (operation %d)", op.Username, op.CurrentOperationID),
+		Timestamp: time.Now(),
+	}
+}
+
+// connectProbeFreshness bounds how long a successful connection probe can
+// stand in for the first health check. It exists for the immediate
+// Connect-then-Health CLI flow, not as a long-lived health cache.
+const connectProbeFreshness = time.Second
+
 // Health checks whether the Mythic server is reachable and healthy.
-// Returns a HealthCheckResult with operator info on success.
+// Returns a HealthCheckResult with operator info on success. The first call
+// immediately after a successful Connect reports that connection probe instead
+// of issuing the identical query again; later or delayed calls query the server
+// normally.
 func (p *MythicProvider) Health(ctx context.Context) (*provider.HealthCheckResult, error) {
 	if p.client == nil {
 		return &provider.HealthCheckResult{
@@ -150,6 +167,13 @@ func (p *MythicProvider) Health(ctx context.Context) (*provider.HealthCheckResul
 			Message:   "not connected — call Connect first",
 			Timestamp: time.Now(),
 		}, nil
+	}
+
+	if stored := p.connectProbe.Swap(nil); stored != nil {
+		probe := *stored
+		if time.Since(probe.Timestamp) <= connectProbeFreshness {
+			return &probe, nil
+		}
 	}
 
 	var resp meResponse
@@ -169,12 +193,7 @@ func (p *MythicProvider) Health(ctx context.Context) (*provider.HealthCheckResul
 		}, nil
 	}
 
-	op := resp.Data.Operator[0]
-	return &provider.HealthCheckResult{
-		Healthy:   true,
-		Message:   fmt.Sprintf("connected as %s (operation %d)", op.Username, op.CurrentOperationID),
-		Timestamp: time.Now(),
-	}, nil
+	return operatorHealth(resp.Data.Operator[0]), nil
 }
 
 type c2profileResponse struct {

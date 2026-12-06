@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
@@ -123,17 +124,31 @@ func (p *MythicProvider) Stop(ctx context.Context) error {
 // project by label, so status still works when the local checkout moved.
 func (p *MythicProvider) Status(ctx context.Context) (*LifecycleStatus, error) {
 	backend := p.backend()
-	containers, err := backend.ProjectContainers(ctx, p.name)
-	if err != nil {
-		return nil, fmt.Errorf("check mythic compose project %q: %w", p.name, err)
+	var containers, running, volumes []string
+	var containersErr, runningErr, volumesErr error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		containers, containersErr = backend.ProjectContainers(ctx, p.name)
+	}()
+	go func() {
+		defer wg.Done()
+		running, runningErr = backend.ProjectRunningContainers(ctx, p.name)
+	}()
+	go func() {
+		defer wg.Done()
+		volumes, volumesErr = backend.ProjectVolumes(ctx, p.name)
+	}()
+	wg.Wait()
+	if containersErr != nil {
+		return nil, fmt.Errorf("check mythic compose project %q: %w", p.name, containersErr)
 	}
-	running, err := backend.ProjectRunningContainers(ctx, p.name)
-	if err != nil {
-		return nil, fmt.Errorf("check running containers of mythic compose project %q: %w", p.name, err)
+	if runningErr != nil {
+		return nil, fmt.Errorf("check running containers of mythic compose project %q: %w", p.name, runningErr)
 	}
-	volumes, err := backend.ProjectVolumes(ctx, p.name)
-	if err != nil {
-		return nil, fmt.Errorf("check mythic compose project %q volumes: %w", p.name, err)
+	if volumesErr != nil {
+		return nil, fmt.Errorf("check mythic compose project %q volumes: %w", p.name, volumesErr)
 	}
 
 	runningCount := len(running)

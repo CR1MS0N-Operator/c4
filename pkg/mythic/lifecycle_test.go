@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 )
@@ -273,5 +274,60 @@ func TestDestroyPropagatesRetiredVolumeFailure(t *testing.T) {
 	err := lifecycleProvider(backend).Destroy(context.Background())
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("Destroy error = %v, want %v", err, sentinel)
+	}
+}
+
+type blockingStatusBackend struct {
+	fakeComposeBackend
+	started chan string
+	release chan struct{}
+}
+
+func (f *blockingStatusBackend) ProjectContainers(_ context.Context, _ string) ([]string, error) {
+	f.started <- "containers"
+	<-f.release
+	return f.containers, nil
+}
+
+func (f *blockingStatusBackend) ProjectRunningContainers(_ context.Context, _ string) ([]string, error) {
+	f.started <- "running"
+	<-f.release
+	return f.running, nil
+}
+
+func (f *blockingStatusBackend) ProjectVolumes(_ context.Context, _ string) ([]string, error) {
+	f.started <- "volumes"
+	<-f.release
+	return f.volumes, nil
+}
+
+func TestStatusInventoryChecksRunConcurrently(t *testing.T) {
+	backend := &blockingStatusBackend{
+		fakeComposeBackend: fakeComposeBackend{containers: []string{"abc123"}, running: []string{"abc123"}},
+		started:            make(chan string, 3),
+		release:            make(chan struct{}),
+	}
+	p := lifecycleProvider(&backend.fakeComposeBackend)
+	// Rebind through the interface-compatible blocking wrapper.
+	p = newMythicProviderWithCompose("mythic-test", config.C2Config{LocalPath: "/srv/mythic"}, backend)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Status(context.Background())
+		done <- err
+	}()
+	seen := map[string]bool{}
+	deadline := time.After(2 * time.Second)
+	for len(seen) < 3 {
+		select {
+		case name := <-backend.started:
+			seen[name] = true
+		case <-deadline:
+			close(backend.release)
+			t.Fatalf("status checks did not start concurrently; saw %v", seen)
+		}
+	}
+	close(backend.release)
+	if err := <-done; err != nil {
+		t.Fatalf("Status: %v", err)
 	}
 }
