@@ -79,7 +79,7 @@ func TestSanitizeFieldStripsEscapes(t *testing.T) {
 }
 
 func TestSanitizeFieldPreservesPrintable(t *testing.T) {
-	cases := []string{"host-01", "DESKTOP\\user", "αβγ", "10.0.0.5:8080", ""}
+	cases := []string{"host-01", "DESKTOP\\user", "αβγ", "192.0.2.5:8080", ""}
 	for _, c := range cases {
 		if got := sanitizeField(c); got != c {
 			t.Errorf("printable input %q altered to %q", c, got)
