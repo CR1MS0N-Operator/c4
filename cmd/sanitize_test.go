@@ -56,7 +56,7 @@ func TestPrintPayloadAndListenerTablesStripEscapes(t *testing.T) {
 	out := captureStdout(t, func() {
 		printPayloadTable([]provider.Payload{{ID: "1", Name: "p\x1b[2J", Type: "t\x1b[0m", Format: "f\x9b2J", FilePath: "u\x1b]0;x\x07"}})
 		printListenerTable([]provider.Listener{{ID: "1", Name: "l\x1b[2J", Type: "http\x1b[0m"}})
-		printHealthTable(rootLogger, "n\x1b[2J", "Mythic", "Running", "h\x1b[1A", "v", "msg\x1b]52;c;AA==\x07")
+		printHealthStatus(healthStatus{name: "n\x1b[2J", c2Type: "Mythic", status: "Running", host: "h\x1b[1A", version: "v", message: "msg\x1b]52;c;AA==\x07"})
 	})
 	if bytes.IndexByte(out, 0x1b) != -1 || bytes.IndexByte(out, 0x07) != -1 {
 		t.Fatalf("table output contains control bytes: %q", out)

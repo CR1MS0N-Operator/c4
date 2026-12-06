@@ -118,7 +118,7 @@ func destroyAdaptix(p *adaptix.AdaptixProvider, force bool, reader *bufio.Reader
 	return nil
 }
 
-func displayAdaptixStatus(name string) {
+func collectAdaptixStatus(name string) healthStatus {
 	cfg := rootConfig.Adaptix
 	p := adaptix.NewAdaptixProvider(name, cfg, rootConfig.Docker.Socket)
 
@@ -126,18 +126,15 @@ func displayAdaptixStatus(name string) {
 	defer cancel()
 
 	if cfg.LocalPath == "" {
-		printHealthTable(rootLogger, name, "Adaptix", "No config", "", "", "adaptix.local_path not configured")
-		return
+		return healthStatus{name: name, c2Type: "Adaptix", status: "No config", message: "adaptix.local_path not configured"}
 	}
 	if err := p.Connect(ctx); err != nil {
-		printHealthTable(rootLogger, name, "Adaptix", "Error", "", "", err.Error())
-		return
+		return healthStatus{name: name, c2Type: "Adaptix", status: "Error", message: err.Error()}
 	}
 
 	status, err := p.Status(ctx)
 	if err != nil {
-		printHealthTable(rootLogger, name, "Adaptix", "Error", p.RuntimeAddress(ctx), "", err.Error())
-		return
+		return healthStatus{name: name, c2Type: "Adaptix", status: "Error", host: p.RuntimeAddress(ctx), message: err.Error()}
 	}
 
 	state := "Stopped"
@@ -150,5 +147,5 @@ func displayAdaptixStatus(name string) {
 			state = "Running"
 		}
 	}
-	printHealthTable(rootLogger, name, "Adaptix", state, host, "", status.Message)
+	return healthStatus{name: name, c2Type: "Adaptix", status: state, host: host, message: status.Message}
 }

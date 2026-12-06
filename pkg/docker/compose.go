@@ -748,6 +748,14 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 // removal entirely — externality is then unknown and deletion would be a
 // guess.
 func (m *ComposeManager) RemoveRetiredVolumes(ctx context.Context, name, composeFile string) ([]string, error) {
+	present, err := m.ProjectVolumes(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(present) == 0 {
+		return nil, nil
+	}
+
 	external, err := m.externalVolumes(ctx, name, composeFile)
 	if err != nil {
 		return nil, err
@@ -761,14 +769,12 @@ func (m *ComposeManager) RemoveRetiredVolumes(ctx context.Context, name, compose
 		}
 		return out
 	}
-	present, err := m.ProjectVolumes(ctx, name)
-	if err != nil {
-		return nil, err
+
+	remove := filter(present)
+	if len(remove) == 0 {
+		return nil, nil
 	}
-	var rmErr error
-	if remove := filter(present); len(remove) > 0 {
-		rmErr = m.RemoveVolumes(ctx, remove)
-	}
+	rmErr := m.RemoveVolumes(ctx, remove)
 	after, err := m.ProjectVolumes(ctx, name)
 	if err != nil {
 		return nil, err
