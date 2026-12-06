@@ -93,18 +93,3 @@ func (m *ComposeManager) DownDir(ctx context.Context, dir string) error {
 	_, err := m.runInDir(ctx, dir, "down")
 	return err
 }
-
-// Ps returns the process status for the named project.
-func (m *ComposeManager) Ps(ctx context.Context, name string) (string, error) {
-	return m.run(ctx, "-p", name, "ps")
-}
-
-// PsDir returns the process status for the project in the given directory.
-func (m *ComposeManager) PsDir(ctx context.Context, dir string) (string, error) {
-	return m.runInDir(ctx, dir, "ps")
-}
-
-// Logs returns the logs for the named project.
-func (m *ComposeManager) Logs(ctx context.Context, name string) (string, error) {
-	return m.run(ctx, "-p", name, "logs")
-}
