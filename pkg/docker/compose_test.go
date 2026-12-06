@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -336,5 +338,142 @@ func TestParseExternalVolumeFilesAliases(t *testing.T) {
 		if !got[want] {
 			t.Errorf("alias %q not honored as external: %v", alias, got)
 		}
+	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+// installFakeDocker puts a shell-script docker CLI first in PATH. It records
+// each invocation, serves project volumes from state/volumes, clears that file
+// on volume rm, and serves state/config.yaml for compose config.
+func installFakeDocker(t *testing.T) (stateDir, logPath string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake docker requires a POSIX shell")
+	}
+	binDir := t.TempDir()
+	stateDir = t.TempDir()
+	logPath = filepath.Join(stateDir, "calls.log")
+	script := `#!/bin/sh
+log=` + shellQuote(logPath) + `
+state=` + shellQuote(stateDir) + `
+echo "$*" >> "$log"
+case "$*" in
+  volume\ ls*)
+    if [ -f "$state/volumes" ]; then cat "$state/volumes"; fi
+    ;;
+  volume\ rm*)
+    : > "$state/volumes"
+    ;;
+  *config\ --no-env-resolution)
+    cat "$state/config.yaml"
+    ;;
+esac
+`
+	dockerPath := filepath.Join(binDir, "docker")
+	if err := os.WriteFile(dockerPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte("volumes: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return stateDir, logPath
+}
+
+func dockerCalls(t *testing.T, logPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+func countDockerCalls(calls []string, prefix string) int {
+	n := 0
+	for _, call := range calls {
+		if strings.HasPrefix(call, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRemoveRetiredVolumesSkipsComposeConfigWhenNoneRemain(t *testing.T) {
+	stateDir, logPath := installFakeDocker(t)
+	m := NewComposeManager("", "")
+
+	remaining, err := m.RemoveRetiredVolumes(context.Background(), "mythic", filepath.Join(stateDir, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("remaining = %v, want none", remaining)
+	}
+	calls := dockerCalls(t, logPath)
+	if got := countDockerCalls(calls, "volume ls"); got != 1 {
+		t.Fatalf("volume ls calls = %d, want 1: %v", got, calls)
+	}
+	if countDockerCalls(calls, "compose") != 0 {
+		t.Fatalf("compose model resolved although no volumes remained: %v", calls)
+	}
+}
+
+func TestRemoveRetiredVolumesRemovesManagedRetiredVolume(t *testing.T) {
+	stateDir, logPath := installFakeDocker(t)
+	if err := os.WriteFile(filepath.Join(stateDir, "volumes"), []byte("mythic_retired\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManager("", "")
+
+	remaining, err := m.RemoveRetiredVolumes(context.Background(), "mythic", filepath.Join(stateDir, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("remaining = %v, want none", remaining)
+	}
+	calls := dockerCalls(t, logPath)
+	if got := countDockerCalls(calls, "volume rm"); got != 1 {
+		t.Fatalf("volume rm calls = %d, want 1: %v", got, calls)
+	}
+	if got := countDockerCalls(calls, "volume ls"); got != 2 {
+		t.Fatalf("volume ls calls = %d, want 2 after removal: %v", got, calls)
+	}
+}
+
+func TestRemoveRetiredVolumesSkipsSecondListWhenAllExternal(t *testing.T) {
+	stateDir, logPath := installFakeDocker(t)
+	if err := os.WriteFile(filepath.Join(stateDir, "volumes"), []byte("mythic_archive\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configYAML := "volumes:\n  archive:\n    external: true\n    name: mythic_archive\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(configYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManager("", "")
+
+	remaining, err := m.RemoveRetiredVolumes(context.Background(), "mythic", filepath.Join(stateDir, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("remaining = %v, want external volumes excluded", remaining)
+	}
+	calls := dockerCalls(t, logPath)
+	if got := countDockerCalls(calls, "volume rm"); got != 0 {
+		t.Fatalf("external volume removal attempted: %v", calls)
+	}
+	if got := countDockerCalls(calls, "volume ls"); got != 1 {
+		t.Fatalf("volume ls calls = %d, want 1 without mutation: %v", got, calls)
 	}
 }
