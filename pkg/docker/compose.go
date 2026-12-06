@@ -637,12 +637,3 @@ func (m *ComposeManager) RemoveVolumes(ctx context.Context, volumes []string) er
 	}
 	return nil
 }
-
-func (m *ComposeManager) Ps(ctx context.Context, name string) (string, error) {
-	return m.run(ctx, "-p", name, "ps")
-}
-
-// Logs returns the logs for the named project.
-func (m *ComposeManager) Logs(ctx context.Context, name string) (string, error) {
-	return m.run(ctx, "-p", name, "logs")
-}

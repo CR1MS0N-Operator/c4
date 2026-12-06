@@ -208,8 +208,3 @@ func (c *Client) Do(ctx context.Context, query string, variables map[string]any,
 
 	return nil
 }
-
-// Endpoint returns the configured GraphQL endpoint URL.
-func (c *Client) Endpoint() string {
-	return c.endpoint
-}
