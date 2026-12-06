@@ -18,20 +18,20 @@ type fakeCompose struct {
 	calls           []string
 	containers      []string
 	volumes         []string
-	retiredVolumes  []string
 	containerStates []docker.ContainerState
 
-	buildErr          error
-	upOnceErr         error
-	upErr             error
-	downErr           error
-	stopErr           error
-	projectErr        error
-	volumesErr        error
-	retiredVolumesErr error
-	statesErr         error
-	externalVolumes   map[string]bool
-	externalErr       error
+	buildErr        error
+	upOnceErr       error
+	upErr           error
+	downErr         error
+	stopErr         error
+	projectErr      error
+	volumesErr      error
+	statesErr       error
+	externalVolumes map[string]bool
+	externalErr     error
+	volumeSource    string
+	volumeSourceErr error
 
 	keepContainersAfterDown bool
 }
@@ -78,14 +78,20 @@ func (f *fakeCompose) ProjectVolumes(_ context.Context, name string) ([]string, 
 	return f.volumes, f.volumesErr
 }
 
-func (f *fakeCompose) RemoveRetiredVolumes(_ context.Context, name, composeFile string) ([]string, error) {
-	f.calls = append(f.calls, "remove-retired:"+name+":"+composeFile)
-	return f.retiredVolumes, f.retiredVolumesErr
-}
-
 func (f *fakeCompose) ExternalVolumes(_ context.Context, name, composeFile string) (map[string]bool, error) {
 	f.calls = append(f.calls, "external:"+name+":"+composeFile)
 	return f.externalVolumes, f.externalErr
+}
+
+func (f *fakeCompose) ServiceVolumeSource(_ context.Context, name, composeFile, service, target string) (string, error) {
+	f.calls = append(f.calls, "volume-source:"+name+":"+service+":"+target)
+	if f.volumeSourceErr != nil {
+		return "", f.volumeSourceErr
+	}
+	if f.volumeSource != "" {
+		return f.volumeSource, nil
+	}
+	return filepath.Join(composeFile, "AdaptixServer", "server-dist", "profile.yaml"), nil
 }
 
 func (f *fakeCompose) ProjectContainerStates(_ context.Context, name string) ([]docker.ContainerState, error) {
@@ -151,6 +157,7 @@ func TestDeployLifecycleBuildsThenStartsRuntime(t *testing.T) {
 		t.Fatalf("builder calls = %v, want %v", builder.calls, wantBuild)
 	}
 	wantRuntime := []string{
+		"volume-source:adaptix-test:adaptix-server-runtime:/app/profile.yaml",
 		"build:adaptix-test:" + path,
 		"up:adaptix-test:" + path,
 	}
@@ -230,8 +237,10 @@ func TestDeployLifecycleRejectsInvalidGeneratedProfile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid Teamserver.port") {
 		t.Fatalf("Deploy error = %v", err)
 	}
-	if len(runtime.calls) != 0 {
-		t.Fatalf("runtime was started with an invalid generated profile: %v", runtime.calls)
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "build:") || strings.HasPrefix(call, "up:") {
+			t.Fatalf("runtime was started with an invalid generated profile: %v", runtime.calls)
+		}
 	}
 }
 
@@ -264,8 +273,10 @@ func TestDeployLifecycleRejectsUpstreamDefaultCredentials(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "default teamserver password") {
 		t.Fatalf("Deploy error = %v", err)
 	}
-	if len(runtime.calls) != 0 {
-		t.Fatalf("runtime was started with upstream default credentials: %v", runtime.calls)
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "build:") || strings.HasPrefix(call, "up:") {
+			t.Fatalf("runtime was started with upstream default credentials: %v", runtime.calls)
+		}
 	}
 }
 
@@ -282,7 +293,7 @@ func TestStartLifecycleUsesRuntimeWithoutRebuild(t *testing.T) {
 	if len(builder.calls) != 0 {
 		t.Fatalf("start rebuilt Adaptix: %v", builder.calls)
 	}
-	want := []string{"up:adaptix-test:" + path}
+	want := []string{"volume-source:adaptix-test:adaptix-server-runtime:/app/profile.yaml", "up:adaptix-test:" + path}
 	if !reflect.DeepEqual(runtime.calls, want) {
 		t.Fatalf("runtime calls = %v, want %v", runtime.calls, want)
 	}
@@ -537,8 +548,62 @@ func TestStartLifecycleRejectsUpstreamDefaultCredentials(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refusing to start Adaptix runtime") {
 		t.Fatalf("Start error = %v", err)
 	}
-	if len(runtime.calls) != 0 {
-		t.Fatalf("runtime started with default credentials: %v", runtime.calls)
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "up:") {
+			t.Fatalf("runtime started with default credentials: %v", runtime.calls)
+		}
+	}
+}
+
+func TestStartLifecycleValidatesOverriddenProfileMount(t *testing.T) {
+	path := checkout(t)
+	dist := writeBuildArtifacts(t, path)
+	if err := os.Remove(filepath.Join(dist, "profile.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(path, "operator-profile.yaml")
+	if err := os.WriteFile(override, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 4321\n  password: \"unique-override-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &fakeCompose{volumeSource: override}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatalf("Start with valid overridden profile mount: %v", err)
+	}
+}
+
+func TestStartLifecycleFailsClosedWhenEffectiveProfileMissing(t *testing.T) {
+	path := checkout(t)
+	writeBuildArtifacts(t, path)
+	runtime := &fakeCompose{volumeSource: filepath.Join(path, "missing-profile.yaml")}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	err := p.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "read effective Adaptix runtime profile") {
+		t.Fatalf("Start error = %v", err)
+	}
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "up:") {
+			t.Fatalf("runtime started without its effective profile: %v", runtime.calls)
+		}
+	}
+}
+
+func TestStartLifecycleFailsClosedWhenProfileMountCannotResolve(t *testing.T) {
+	path := checkout(t)
+	writeBuildArtifacts(t, path)
+	runtime := &fakeCompose{volumeSourceErr: errors.New("config invalid")}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	err := p.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "resolve effective Adaptix runtime profile mount") {
+		t.Fatalf("Start error = %v", err)
+	}
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "up:") {
+			t.Fatalf("runtime started without validating its effective profile: %v", runtime.calls)
+		}
 	}
 }
 
@@ -571,5 +636,23 @@ func TestProjectExistsIgnoresVolumesAndForeignContainers(t *testing.T) {
 	}
 	if exists {
 		t.Fatal("ProjectExists treated foreign namespace resources as Adaptix ownership")
+	}
+}
+
+func TestRuntimeAddressUsesOverriddenProfileMount(t *testing.T) {
+	path := checkout(t)
+	dist := writeBuildArtifacts(t, path)
+	if err := os.WriteFile(filepath.Join(dist, "profile.yaml"), []byte("Teamserver:\n  interface: \"0.0.0.0\"\n  port: 4321\n  password: \"generated-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(path, "operator-profile.yaml")
+	if err := os.WriteFile(override, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 8443\n  password: \"override-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &fakeCompose{volumeSource: override}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	if got := p.RuntimeAddress(context.Background()); got != "127.0.0.1:8443" {
+		t.Fatalf("RuntimeAddress = %q, want overridden mount", got)
 	}
 }

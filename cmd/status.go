@@ -41,7 +41,7 @@ func loadExecProviders() ([]*execprovider.Provider, error) {
 var statusCmd = &cobra.Command{
 	Use:   "status [c2]",
 	Short: "Show C2 instance status",
-	Long:  `Display the status of all configured C2 instances, or a specific one if provided. Use exec/<name> when a wrapper name collides with a native provider.`,
+	Long:  `Display the status of all configured C2 instances, or a specific one if provided. Use --exec when a wrapper name collides with a native provider.`,
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if rootConfig == nil {
@@ -53,11 +53,7 @@ var statusCmd = &cobra.Command{
 			targetC2 = args[0]
 		}
 		nameFlag, _ := cmd.Flags().GetString("name")
-		forceExec := false
-		if execName, forced := execProviderSelector(targetC2); forced {
-			targetC2 = execName
-			forceExec = true
-		}
+		forceExec, _ := cmd.Flags().GetBool("exec")
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
@@ -160,4 +156,5 @@ func displayExecStatus(p *execprovider.Provider) {
 
 func init() {
 	statusCmd.Flags().String("name", "", "Compose instance name for lifecycle providers (defaults to c2 name)")
+	statusCmd.Flags().Bool("exec", false, "select an exec provider even when its name collides with a native provider")
 }

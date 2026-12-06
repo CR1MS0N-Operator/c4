@@ -39,7 +39,7 @@ func deployAdaptix(name string) error {
 	}
 
 	fmt.Printf("Adaptix '%s' deployed\n", name)
-	if address := p.Address(); address != "" {
+	if address := p.RuntimeAddress(ctx); address != "" {
 		fmt.Printf("  Teamserver listener: %s\n", address)
 	} else {
 		fmt.Printf("  Teamserver profile: %s\n", filepath.Join(p.LocalPath(), "AdaptixServer", "server-dist", "profile.yaml"))
@@ -136,7 +136,7 @@ func displayAdaptixStatus(name string) {
 
 	status, err := p.Status(ctx)
 	if err != nil {
-		printHealthTable(rootLogger, name, "Adaptix", "Error", p.Address(), "", err.Error())
+		printHealthTable(rootLogger, name, "Adaptix", "Error", p.RuntimeAddress(ctx), "", err.Error())
 		return
 	}
 
@@ -145,7 +145,7 @@ func displayAdaptixStatus(name string) {
 	if !status.Deployed {
 		state = "Not deployed"
 	} else {
-		host = p.Address()
+		host = p.RuntimeAddress(ctx)
 		if status.Status == provider.StatusRunning {
 			state = "Running"
 		}

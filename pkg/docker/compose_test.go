@@ -433,3 +433,50 @@ func TestProfiledLifecycleCommandsShellOutWithProfile(t *testing.T) {
 		t.Fatalf("docker invocations = %q, want %q", data, want)
 	}
 }
+
+func TestServiceVolumeSourceReadsEffectiveComposeModel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker executable uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := `#!/bin/sh
+cat <<'YAML'
+services:
+  adaptix-server-runtime:
+    volumes:
+      - type: bind
+        source: /operator/profile.yaml
+        target: /app/profile.yaml
+        read_only: true
+YAML
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	checkout := filepath.Join(dir, "checkout")
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "docker-compose.yml"), []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
+	source, err := m.ServiceVolumeSource(context.Background(), "redteam", checkout, "adaptix-server-runtime", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ServiceVolumeSource: %v", err)
+	}
+	if source != "/operator/profile.yaml" {
+		t.Fatalf("ServiceVolumeSource = %q", source)
+	}
+	if _, err := m.ServiceVolumeSource(context.Background(), "redteam", checkout, "adaptix-server-runtime", "/missing"); err == nil {
+		t.Fatal("missing target must fail closed")
+	}
+}

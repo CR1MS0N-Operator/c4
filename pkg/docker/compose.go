@@ -415,6 +415,16 @@ type composeVolumeModel struct {
 	} `yaml:"volumes"`
 }
 
+type composeServiceModel struct {
+	Services map[string]struct {
+		Volumes []struct {
+			Type   string `yaml:"type"`
+			Source string `yaml:"source"`
+			Target string `yaml:"target"`
+		} `yaml:"volumes"`
+	} `yaml:"services"`
+}
+
 // externalVolumes resolves the effective compose model — overrides included —
 // and returns the docker-level names of volumes declared external. Compose
 // preserves external volumes across teardown by design, but a volume created
@@ -452,6 +462,38 @@ func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile 
 // every profile they use.
 func (m *ComposeManager) ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
 	return m.externalVolumes(ctx, name, composeFile)
+}
+
+// ServiceVolumeSource resolves the host source mounted at target in one
+// service of the effective compose model. It intentionally fails closed when
+// docker compose cannot render that model: lifecycle security checks must
+// validate the same configuration docker will start, not a guessed default.
+func (m *ComposeManager) ServiceVolumeSource(ctx context.Context, name, composeFile, service, target string) (string, error) {
+	args := append(m.projectArgs(name, composeFile), "config", "--no-env-resolution")
+	out, err := m.runStdout(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	var model composeServiceModel
+	if err := yaml.Unmarshal([]byte(out), &model); err != nil {
+		return "", fmt.Errorf("parse docker compose config: %w", err)
+	}
+	svc, ok := model.Services[service]
+	if !ok {
+		return "", fmt.Errorf("service %q not present in effective compose model", service)
+	}
+	for _, volume := range svc.Volumes {
+		if volume.Target == target {
+			if volume.Type != "bind" {
+				return "", fmt.Errorf("%s in service %q is a %s volume, not a bind-mounted file c4 can validate", target, service, volume.Type)
+			}
+			if volume.Source == "" {
+				return "", fmt.Errorf("%s in service %q has no host source", target, service)
+			}
+			return volume.Source, nil
+		}
+	}
+	return "", fmt.Errorf("service %q does not mount %q", service, target)
 }
 
 // modelExternalNames reads the normalized docker compose config model.

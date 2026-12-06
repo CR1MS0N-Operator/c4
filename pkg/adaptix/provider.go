@@ -29,6 +29,8 @@ const (
 	RuntimeService = "adaptix-server-runtime"
 	// BuildService is the one-shot server/extender extraction service.
 	BuildService = "server-ext-builder"
+	// runtimeProfileTarget is the path Adaptix reads inside its runtime container.
+	runtimeProfileTarget = "/app/profile.yaml"
 )
 
 // composeControl is the slice of docker.ComposeManager the provider uses.
@@ -43,6 +45,7 @@ type composeControl interface {
 	ProjectContainers(ctx context.Context, name string) ([]string, error)
 	ProjectVolumes(ctx context.Context, name string) ([]string, error)
 	ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error)
+	ServiceVolumeSource(ctx context.Context, name, composeFile, service, target string) (string, error)
 	ProjectContainerStates(ctx context.Context, name string) ([]docker.ContainerState, error)
 }
 
@@ -153,6 +156,9 @@ func (p *AdaptixProvider) Deploy(ctx context.Context) error {
 	if err := p.validateBuildArtifacts(); err != nil {
 		return fmt.Errorf("extract Adaptix build artifacts: %w", err)
 	}
+	if err := p.validateRuntimeProfile(ctx); err != nil {
+		return fmt.Errorf("validate Adaptix runtime profile: %w", err)
+	}
 	// The runtime image copies server-dist at image-build time. docker
 	// compose up alone reuses the existing image even when those files
 	// change, so deploy must build the runtime explicitly before starting it.
@@ -188,27 +194,33 @@ func (p *AdaptixProvider) validateBuildArtifacts() error {
 		return fmt.Errorf("required artifact %q is not a directory", filepath.Join(dist, "extenders"))
 	}
 
-	return p.validateGeneratedProfile()
+	return nil
 }
 
-// validateGeneratedProfile validates the profile mounted into the runtime.
-// Start uses it as well as Deploy: container liveness must never bypass the
+// validateRuntimeProfile validates the profile actually mounted into the
+// runtime. Compose overrides can replace the default bind source by container
+// destination, so checking the generated checkout path directly would both
+// reject valid operator overrides and miss the file docker will really use.
+// Start uses this as well as Deploy: container liveness must never bypass the
 // credential policy merely because the runtime image already exists.
-func (p *AdaptixProvider) validateGeneratedProfile() error {
-	path := filepath.Join(p.cfg.LocalPath, "AdaptixServer", "server-dist", "profile.yaml")
+func (p *AdaptixProvider) validateRuntimeProfile(ctx context.Context) error {
+	path, err := p.runtime.ServiceVolumeSource(ctx, p.name, p.cfg.LocalPath, RuntimeService, runtimeProfileTarget)
+	if err != nil {
+		return fmt.Errorf("resolve effective Adaptix runtime profile mount: %w", err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read generated Adaptix profile: %w", err)
+		return fmt.Errorf("read effective Adaptix runtime profile %q: %w", path, err)
 	}
 	var profile profileFile
 	if err := yaml.Unmarshal(data, &profile); err != nil {
-		return fmt.Errorf("parse generated Adaptix profile: %w", err)
+		return fmt.Errorf("parse effective Adaptix runtime profile %q: %w", path, err)
 	}
 	if profile.Teamserver.Interface == "" {
-		return fmt.Errorf("generated Adaptix profile does not set Teamserver.interface")
+		return fmt.Errorf("effective Adaptix runtime profile %q does not set Teamserver.interface", path)
 	}
 	if profile.Teamserver.Port < 1 || profile.Teamserver.Port > 65535 {
-		return fmt.Errorf("generated Adaptix profile has invalid Teamserver.port %d", profile.Teamserver.Port)
+		return fmt.Errorf("effective Adaptix runtime profile %q has invalid Teamserver.port %d", path, profile.Teamserver.Port)
 	}
 	return validateProfileCredentials(profile)
 }
@@ -219,20 +231,20 @@ func (p *AdaptixProvider) validateGeneratedProfile() error {
 // login rather than a merely inconvenient development default.
 func validateProfileCredentials(profile profileFile) error {
 	if profile.Teamserver.Password == "" && len(profile.Teamserver.Operators) == 0 {
-		return fmt.Errorf("generated Adaptix profile does not configure any teamserver credentials")
+		return fmt.Errorf("effective Adaptix runtime profile does not configure any teamserver credentials")
 	}
 	if profile.Teamserver.Password == "pass" {
-		return fmt.Errorf("generated Adaptix profile still uses upstream's default teamserver password; edit AdaptixServer/profile.yaml and rebuild with unique credentials")
+		return fmt.Errorf("effective Adaptix runtime profile still uses upstream's default teamserver password; edit the effective profile with unique credentials and rebuild when the generated profile changed")
 	}
 	if profile.Teamserver.OnlyPassword && profile.Teamserver.Password == "" {
-		return fmt.Errorf("generated Adaptix profile enables only_password but does not set Teamserver.password")
+		return fmt.Errorf("effective Adaptix runtime profile enables only_password but does not set Teamserver.password")
 	}
 	for operator, password := range profile.Teamserver.Operators {
 		if password == "" {
-			return fmt.Errorf("generated Adaptix profile has an empty password for operator %q", operator)
+			return fmt.Errorf("effective Adaptix runtime profile has an empty password for operator %q", operator)
 		}
 		if password == "pass1" || password == "pass2" {
-			return fmt.Errorf("generated Adaptix profile still uses upstream's default password for operator %q; edit AdaptixServer/profile.yaml and rebuild with unique credentials", operator)
+			return fmt.Errorf("effective Adaptix runtime profile still uses upstream's default password for operator %q; edit the effective profile with unique credentials and rebuild when the generated profile changed", operator)
 		}
 	}
 	return nil
@@ -244,7 +256,7 @@ func (p *AdaptixProvider) Start(ctx context.Context) error {
 	if err := p.validateComposeCheckout(); err != nil {
 		return err
 	}
-	if err := p.validateGeneratedProfile(); err != nil {
+	if err := p.validateRuntimeProfile(ctx); err != nil {
 		return fmt.Errorf("refusing to start Adaptix runtime: %w", err)
 	}
 	if err := p.runtime.Up(ctx, p.name, p.cfg.LocalPath); err != nil {
@@ -456,11 +468,26 @@ type profileFile struct {
 	} `yaml:"Teamserver"`
 }
 
+func profileAddress(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var profile profileFile
+	if err := yaml.Unmarshal(data, &profile); err != nil {
+		return ""
+	}
+	if profile.Teamserver.Interface == "" || profile.Teamserver.Port == 0 {
+		return ""
+	}
+	return net.JoinHostPort(profile.Teamserver.Interface, strconv.Itoa(profile.Teamserver.Port))
+}
+
 // Address returns the teamserver bind address declared by the checkout's
-// Adaptix profile. The generated server-dist profile wins because it is the
-// file mounted into the runtime container; the source profile is a fallback
-// for a checkout that has not been built yet. An empty string means no
-// readable profile declares a port.
+// generated server-dist profile, falling back to the source profile. It cannot
+// inspect Docker because the provider interface has no context; CLI lifecycle
+// output uses RuntimeAddress so Compose overrides are reflected. An empty
+// string means no readable profile declares a port.
 func (p *AdaptixProvider) Address() string {
 	if p.cfg.LocalPath == "" {
 		return ""
@@ -470,20 +497,23 @@ func (p *AdaptixProvider) Address() string {
 		filepath.Join(p.cfg.LocalPath, "AdaptixServer", "profile.yaml"),
 	}
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
+		if address := profileAddress(path); address != "" {
+			return address
 		}
-		var profile profileFile
-		if err := yaml.Unmarshal(data, &profile); err != nil {
-			continue
-		}
-		if profile.Teamserver.Interface == "" || profile.Teamserver.Port == 0 {
-			continue
-		}
-		return net.JoinHostPort(profile.Teamserver.Interface, strconv.Itoa(profile.Teamserver.Port))
 	}
 	return ""
+}
+
+// RuntimeAddress resolves the address from the profile actually mounted into
+// the runtime service. It returns empty rather than falling back to the
+// generated default when that effective mount cannot be resolved, because a
+// fallback would display coordinates for a profile Adaptix is not using.
+func (p *AdaptixProvider) RuntimeAddress(ctx context.Context) string {
+	path, err := p.runtime.ServiceVolumeSource(ctx, p.name, p.cfg.LocalPath, RuntimeService, runtimeProfileTarget)
+	if err != nil {
+		return ""
+	}
+	return profileAddress(path)
 }
 
 // Listeners is not implemented because c4 does not yet use the Adaptix

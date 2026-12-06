@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
@@ -33,14 +32,6 @@ func instanceProject(nameFlag, c2 string) string {
 		return nameFlag
 	}
 	return c2
-}
-
-// execProviderSelector parses the explicit exec-provider escape hatch used
-// when a wrapper name collides with a native provider: exec/<name>. The
-// stored provider name and its pid/log filenames remain unchanged.
-func execProviderSelector(c2 string) (string, bool) {
-	name, ok := strings.CutPrefix(c2, "exec/")
-	return name, ok && name != ""
 }
 
 // mythicProject returns the Compose project name for Mythic lifecycle

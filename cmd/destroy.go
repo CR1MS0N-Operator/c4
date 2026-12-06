@@ -18,18 +18,15 @@ import (
 var destroyCmd = &cobra.Command{
 	Use:   "destroy <c2>",
 	Short: "Destroy a C2 instance",
-	Long:  `Destroy a deployed C2 instance. Use --force to skip confirmation. Use exec/<name> when a wrapper name collides with a native provider.`,
+	Long:  `Destroy a deployed C2 instance. Use --force to skip confirmation. Use --exec when a wrapper name collides with a native provider.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
 		force, _ := cmd.Flags().GetBool("force")
 		nameFlag, _ := cmd.Flags().GetString("name")
 
-		forceExec := false
-		if execName, forced := execProviderSelector(c2); forced {
-			c2 = execName
-			forceExec = true
-		} else if c2 == "mythic" {
+		forceExec, _ := cmd.Flags().GetBool("exec")
+		if !forceExec && c2 == "mythic" {
 			name := mythicProject(nameFlag, c2)
 			dm, localPath, err := mythicCompose()
 			if err != nil {
@@ -262,4 +259,5 @@ func destroyExec(name string) error {
 func init() {
 	destroyCmd.Flags().BoolP("force", "f", false, "skip the destroy confirmation prompt")
 	destroyCmd.Flags().String("name", "", "instance name (defaults to c2 name)")
+	destroyCmd.Flags().Bool("exec", false, "select an exec provider even when its name collides with a native provider")
 }

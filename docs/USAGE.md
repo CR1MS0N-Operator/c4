@@ -46,7 +46,7 @@ Edit the generated TOML before connecting to Mythic or deploying Adaptix. The co
 | `adaptix.local_path` | Directory containing the AdaptixC2 source checkout and its Compose file. Replace the sample credentials in its `AdaptixServer/profile.yaml` before deploying. |
 | `docker.socket` | Docker host endpoint used for Compose commands. The generated `unix:///var/run/docker.sock` is valid. URL schemes are used as-is; a bare path containing `/` is treated as a Unix socket, a bare hostname as TCP, and `""` inherits the Docker environment. |
 
-`mythic.version` and `defaults.data_dir` are configuration/display metadata rather than lifecycle inputs. `docker.compose_dir` is loaded and displayed by `c4 config view` but is not used by the current lifecycle implementation. In particular, C4 does not render `resources/compose/mythic.tmpl.yml` during `deploy`. C4 does not provision Adaptix credentials; deployment refuses to start a newly built runtime while the exact upstream sample passwords remain.
+`mythic.version` and `defaults.data_dir` are configuration/display metadata rather than lifecycle inputs. `docker.compose_dir` is loaded and displayed by `c4 config view` but is not used by the current lifecycle implementation. In particular, C4 does not render `resources/compose/mythic.tmpl.yml` during `deploy`. C4 does not provision Adaptix credentials; deploy and start refuse the exact upstream sample passwords in the effective mounted profile.
 
 An alternative configuration path can be selected with `c4 --config /path/to/c4.toml <command>`.
 
@@ -98,7 +98,7 @@ Keys:
 | `timeout` | Seconds allowed for the stop command; the same value is the SIGTERM grace period before SIGKILL, capped at 5 seconds. Defaults to 30. |
 | `log_path` | Optional log file for start-command output. Defaults to `<name>.log` beside the provider YAML; a leading `~` is expanded. |
 
-Exec providers do not support listener, callback, or payload operations. The standalone `c4 start` and `c4 stop` commands do not operate on exec providers. If an exec provider's stored name collides with a native provider (for example an existing wrapper named `adaptix`), use `exec/<name>` with `deploy`, `destroy`, or `status` to select the wrapper without renaming it or losing its process-tracking files.
+Exec providers do not support listener, callback, or payload operations. The standalone `c4 start` and `c4 stop` commands do not operate on exec providers. If an exec provider's stored name collides with a native provider (for example an existing wrapper named `adaptix`), use `--exec` with `deploy`, `destroy`, or `status` to select the wrapper without renaming it or losing its process-tracking files.
 
 ### Exec-provider process tracking
 
@@ -160,10 +160,10 @@ Use `c4 <command> --help` for subcommands and flags.
 
 ### Adaptix lifecycle details
 
-- `deploy adaptix` runs the upstream `build-server-ext` profile to compile the server and extenders, verifies the extracted files and generated profile in `AdaptixServer/server-dist`, then rebuilds and starts the `runtime` profile. Rebuilding is explicit because `docker compose up` by itself can reuse a stale runtime image after `server-dist` changes.
-- `start adaptix` starts the existing runtime without rebuilding it, after applying the same generated-profile credential checks as deployment. `stop adaptix` uses `docker compose stop`, keeping containers, networks, volumes, checkout data, and generated files.
+- `deploy adaptix` runs the upstream `build-server-ext` profile to compile the server and extenders, verifies the extracted files in `AdaptixServer/server-dist` and the effective runtime profile, then rebuilds and starts the `runtime` profile. Rebuilding is explicit because `docker compose up` by itself can reuse a stale runtime image after `server-dist` changes.
+- `start adaptix` starts the existing runtime without rebuilding it, after applying the same effective-profile credential checks as deployment. `stop adaptix` uses `docker compose stop`, keeping containers, networks, volumes, checkout data, and generated files.
 - `destroy adaptix` brings down both runtime and build profiles with `down -v`, verifies no project containers remain, and leaves the source checkout plus generated `server-dist` files in place. It never deletes a volume merely because the volume carries the project label: external volumes from either profile are preserved, and other leftovers are reported for manual review because labels prove namespace rather than checkout ownership.
-- Deploy and start validate the generated teamserver profile and refuse missing credentials, invalid ports, and the exact upstream sample passwords. Edit `AdaptixServer/profile.yaml` in the checkout before deploying.
+- Deploy and start validate the effective teamserver profile mounted at `/app/profile.yaml` (including a Compose override) and refuse missing credentials, invalid ports, and the exact upstream sample passwords. Edit `AdaptixServer/profile.yaml` in the checkout before deploying.
 - Upstream AdaptixC2 uses fixed container names and host networking. Only one Adaptix runtime can run on a Docker host at a time even when c4 project names differ; `--name` selects an instance name, it does not make concurrent Adaptix runtimes possible.
 
 ### Detection and `--apply`
