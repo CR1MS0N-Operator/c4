@@ -93,18 +93,18 @@ func TestConfigSetKeepsOtherKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := runConfigSet(t, path, "", "mythic.host", "10.0.0.5")
+	out, err := runConfigSet(t, path, "", "mythic.host", "192.0.2.5")
 	if err != nil {
 		t.Fatalf("config set: %v", err)
 	}
-	if !strings.Contains(out, "Set mythic.host = 10.0.0.5") {
+	if !strings.Contains(out, "Set mythic.host = 192.0.2.5") {
 		t.Errorf("unexpected output: %q", out)
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Mythic.Host != "10.0.0.5" || cfg.Mythic.HasuraSecret != "keep" || cfg.Mythic.APIPort != 9443 {
+	if cfg.Mythic.Host != "192.0.2.5" || cfg.Mythic.HasuraSecret != "keep" || cfg.Mythic.APIPort != 9443 {
 		t.Errorf("config after set: %+v", cfg.Mythic)
 	}
 	fi, err := os.Stat(path)
