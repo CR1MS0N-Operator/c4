@@ -481,3 +481,44 @@ func TestNamedInstanceDoesNotBorrowSharedTCPListener(t *testing.T) {
 		t.Fatalf("Health message = %q", health.Message)
 	}
 }
+
+func TestRelativeRootStaysRelativeUntilValidationRejectsIt(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.RootDir = filepath.Join("data", "sliver")
+	inst, base := InstanceConfigWithBase(cfg, "redteam")
+	if filepath.IsAbs(base) || filepath.IsAbs(inst.RootDir) {
+		t.Fatalf("relative base was canonicalized before validation: base %q instance %q", base, inst.RootDir)
+	}
+	err := NewProvider("redteam", inst, base).Connect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "must be an absolute path") {
+		t.Fatalf("Connect error = %v", err)
+	}
+}
+
+func TestFileSymlinkDotDotFailsClosed(t *testing.T) {
+	base := t.TempDir()
+	targetDir := filepath.Join(base, "target")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fileTarget := filepath.Join(targetDir, "marker")
+	if err := os.WriteFile(fileTarget, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := filepath.Join(base, "srv")
+	if err := os.MkdirAll(srv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fileTarget, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.RootDir = srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	_, err := NewProvider(DefaultName, cfg).RootHasData()
+	if err == nil {
+		t.Fatal("RootHasData accepted traversal through a file symlink")
+	}
+	if !strings.Contains(err.Error(), "non-directory") {
+		t.Fatalf("RootHasData error = %v", err)
+	}
+}

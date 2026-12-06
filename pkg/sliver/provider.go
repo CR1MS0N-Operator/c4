@@ -48,8 +48,10 @@ func InstanceConfig(base config.SliverConfig, name string) config.SliverConfig {
 // inside another.
 func InstanceConfigWithBase(base config.SliverConfig, name string) (config.SliverConfig, string) {
 	baseRoot := base.RootDir
-	if resolved, err := resolveFilesystemPath(base.RootDir); err == nil {
-		baseRoot = resolved
+	if filepath.IsAbs(base.RootDir) {
+		if resolved, err := resolveFilesystemPath(base.RootDir); err == nil {
+			baseRoot = resolved
+		}
 	}
 	if name != "" && name != DefaultName {
 		base.RootDir = strings.TrimRight(baseRoot, string(filepath.Separator)) + "-" + name
@@ -345,6 +347,11 @@ func (p *Provider) validateInstanceConfig() error {
 			}
 		}
 	}
+	if info, err := os.Lstat(resolvedRoot); err == nil && !info.IsDir() {
+		return fmt.Errorf("sliver.root_dir %q is not a directory", resolvedRoot)
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect sliver.root_dir %q: %w", resolvedRoot, err)
+	}
 	p.cfg.RootDir = resolvedRoot
 	if p.deriveLog {
 		p.cfg.LogPath = filepath.Join(p.cfg.RootDir, p.name+".log")
@@ -534,6 +541,15 @@ func resolvePathComponents(current string, components []string, linksWalked int)
 		}
 		if resolvedTarget.missing {
 			return resolvedFilesystemPath{}, fmt.Errorf("symlink %q points to unavailable path %q", next, target)
+		}
+		if len(remaining) > 0 {
+			info, err := os.Lstat(resolvedTarget.path)
+			if err != nil {
+				return resolvedFilesystemPath{}, err
+			}
+			if !info.IsDir() {
+				return resolvedFilesystemPath{}, fmt.Errorf("symlink %q points to non-directory %q", next, resolvedTarget.path)
+			}
 		}
 		return resolvePathComponents(resolvedTarget.path, remaining, linksWalked+1)
 	}

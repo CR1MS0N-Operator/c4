@@ -290,3 +290,39 @@ func TestDestroySliverDanglingSymlinkDoesNotPurgeLexicalFallback(t *testing.T) {
 		t.Fatalf("lexical fallback was purged despite unresolved root: %v", statErr)
 	}
 }
+
+func TestDestroySliverFileSymlinkDoesNotPurgeSibling(t *testing.T) {
+	base := t.TempDir()
+	targetDir := filepath.Join(base, "target")
+	wrongRoot := filepath.Join(targetDir, "sliver")
+	if err := os.MkdirAll(wrongRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrongMarker := filepath.Join(wrongRoot, "operator.cfg")
+	if err := os.WriteFile(wrongMarker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileTarget := filepath.Join(targetDir, "marker")
+	if err := os.WriteFile(fileTarget, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := filepath.Join(base, "srv")
+	if err := os.MkdirAll(srv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fileTarget, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testSliverConfig(t)
+	cfg.Sliver.RootDir = srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	cfg.Sliver.LogPath = ""
+	p := sliver.NewProvider(sliver.DefaultName, cfg.Sliver)
+	err := destroySliver(p, true, bufio.NewReader(strings.NewReader("y\n")))
+	if err == nil {
+		t.Fatal("destroySliver accepted traversal through a file symlink")
+	}
+	if _, statErr := os.Stat(wrongMarker); statErr != nil {
+		t.Fatalf("sibling was purged despite invalid root traversal: %v", statErr)
+	}
+}
