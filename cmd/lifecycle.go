@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
@@ -18,6 +19,7 @@ type composeControl interface {
 	Stop(ctx context.Context, name, composeFile string) error
 	ProjectContainers(ctx context.Context, name string) ([]string, error)
 	ProjectVolumes(ctx context.Context, name string) ([]string, error)
+	RemoveVolumes(ctx context.Context, volumes []string) error
 	MountsInUse(ctx context.Context, path string) (bool, error)
 }
 
@@ -45,9 +47,14 @@ func mythicCompose() (*docker.ComposeManager, string, error) {
 	return docker.NewComposeManager(rootConfig.Docker.Socket, ""), localPath, nil
 }
 
-// mythicDataDir returns the configured Mythic data directory, expanded and
-// resolved to an absolute path: docker reports bind-mount sources as absolute
-// paths, so mount comparisons and deletion must agree on the same form.
+// mythicDataDir returns the configured Mythic data directory as the
+// filesystem resolves it: docker reports bind-mount sources as resolved
+// absolute paths, so mount comparison and deletion must use that same form.
+// The empty configuration stays empty — resolving it lexically would target
+// the working directory for deletion. Symlinks are resolved through the
+// filesystem rather than lexically so a "link/.." pair follows the link
+// before traversing, exactly as the kernel would. A directory that does not
+// exist yet is returned unresolved: nothing can purge or mount it.
 func mythicDataDir() (string, error) {
 	if rootConfig == nil {
 		return "", fmt.Errorf("config not loaded")
@@ -56,7 +63,20 @@ func mythicDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	abs, err := filepath.Abs(dir)
+	if dir == "" {
+		return "", nil
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// A directory that does not exist cannot be purged or mounted,
+			// so resolution only needs the absolute form for consistent
+			// reporting; lexical cleaning cannot mistarget anything.
+			return filepath.Abs(dir)
+		}
+		return "", fmt.Errorf("resolve Mythic data directory %q: %w", dir, err)
+	}
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
 		return "", fmt.Errorf("resolve Mythic data directory %q: %w", dir, err)
 	}

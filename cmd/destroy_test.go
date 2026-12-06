@@ -23,6 +23,11 @@ type fakeCompose struct {
 	mountCalls  int
 	downCalled  bool
 	downVolumes bool
+	// volumesAfterDown, when non-nil, is what ProjectVolumes reports once
+	// Down ran, modelling volumes the current compose file no longer
+	// declares. removedVolumes records explicit RemoveVolumes calls.
+	volumesAfterDown []string
+	removedVolumes   []string
 }
 
 func (f *fakeCompose) Up(_ context.Context, _, _ string) error   { return nil }
@@ -36,7 +41,32 @@ func (f *fakeCompose) ProjectContainers(_ context.Context, _ string) ([]string, 
 	return f.containers, nil
 }
 func (f *fakeCompose) ProjectVolumes(_ context.Context, _ string) ([]string, error) {
+	// down -v only removes volumes the current compose file declares; the
+	// fake models that by exposing volumesAfterDown once teardown ran.
+	if f.downCalled && f.volumesAfterDown != nil {
+		return f.volumesAfterDown, nil
+	}
 	return f.volumes, nil
+}
+
+func (f *fakeCompose) RemoveVolumes(_ context.Context, volumes []string) error {
+	f.removedVolumes = append(f.removedVolumes, volumes...)
+	if f.volumesAfterDown != nil {
+		var kept []string
+		for _, v := range f.volumesAfterDown {
+			drop := false
+			for _, r := range volumes {
+				if v == r {
+					drop = true
+				}
+			}
+			if !drop {
+				kept = append(kept, v)
+			}
+		}
+		f.volumesAfterDown = kept
+	}
+	return nil
 }
 func (f *fakeCompose) MountsInUse(_ context.Context, _ string) (bool, error) {
 	f.mountCalls++
@@ -167,12 +197,19 @@ func TestReadAnswerEOFDefaults(t *testing.T) {
 func TestDestroyMythicLeftoverVolumes(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "mythic-data")
 	cc := &fakeCompose{volumes: []string{"mythic_postgres"}}
-	reader := bufio.NewReader(strings.NewReader("y\n"))
+	writeDataFile(t, dataDir)
+	// Both prompts get an affirmative answer; the data directory must still
+	// survive because leftover volumes alone never prove it belongs to this
+	// project.
+	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
 	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if !cc.downCalled || !cc.downVolumes {
 		t.Fatal("down -v not run for a project with leftover volumes")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "mythic.db")); err != nil {
+		t.Fatal("data directory purged on the strength of leftover volumes alone")
 	}
 }
 
@@ -212,5 +249,93 @@ func TestMythicDataDirResolvesRelative(t *testing.T) {
 	}
 	if !filepath.IsAbs(got) || got != filepath.Join(wd, "shared") {
 		t.Fatalf("mythicDataDir = %q, want %q", got, filepath.Join(wd, "shared"))
+	}
+}
+
+// TestDestroyMythicRemovesRetiredVolumes covers volumes the current compose
+// file no longer declares: they still carry the project label, so destroy
+// must remove them explicitly after down -v instead of leaving them behind.
+func TestDestroyMythicRemovesRetiredVolumes(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "mythic-data")
+	cc := &fakeCompose{
+		containers:       []string{"abc123"},
+		volumes:          []string{"mythic_postgres"},
+		volumesAfterDown: []string{"mythic_postgres"},
+	}
+	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
+	if err := destroyMythic(cc, "/nonexistent", dataDir, "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
+	}
+	if len(cc.removedVolumes) != 1 || cc.removedVolumes[0] != "mythic_postgres" {
+		t.Fatalf("RemoveVolumes = %v, want [mythic_postgres]", cc.removedVolumes)
+	}
+}
+
+// TestPurgeSkippedForBlankDataDir covers an empty mythic.data_dir: it must
+// never turn into the working directory for deletion, even with affirmative
+// answers piped in.
+func TestPurgeSkippedForBlankDataDir(t *testing.T) {
+	wd := t.TempDir()
+	writeDataFile(t, wd)
+	t.Chdir(wd)
+
+	cc := &fakeCompose{containers: []string{"abc123"}}
+	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
+	if err := destroyMythic(cc, "/nonexistent", "", "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wd, "mythic.db")); err != nil {
+		t.Fatal("working directory file deleted for a blank mythic.data_dir")
+	}
+}
+
+// TestMythicDataDirBlankStaysEmpty covers the resolution of an empty
+// mythic.data_dir: it stays empty instead of becoming the working directory.
+func TestMythicDataDirBlankStaysEmpty(t *testing.T) {
+	old := rootConfig
+	rootConfig = &config.Config{}
+	rootConfig.Mythic.DataDir = ""
+	t.Cleanup(func() { rootConfig = old })
+
+	got, err := mythicDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("mythicDataDir = %q, want empty", got)
+	}
+}
+
+// TestMythicDataDirFollowsSymlinkBeforeDotDot covers a configured path whose
+// components include a symlink followed by ..: the filesystem follows the
+// link before traversing, so the resolution must not collapse the pair
+// lexically.
+func TestMythicDataDirFollowsSymlinkBeforeDotDot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "releases", "mythic"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "releases", "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "releases", "mythic"), filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	old := rootConfig
+	rootConfig = &config.Config{}
+	rootConfig.Mythic.DataDir = root + string(filepath.Separator) + "current" + string(filepath.Separator) + ".." + string(filepath.Separator) + "data"
+	t.Cleanup(func() { rootConfig = old })
+
+	got, err := mythicDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(root, "releases", "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("mythicDataDir = %q, want %q (symlink followed before ..)", got, want)
 	}
 }

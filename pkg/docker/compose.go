@@ -257,17 +257,20 @@ func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, er
 	return false, nil
 }
 
-// resolveMountTarget turns a possibly relative path into the absolute,
-// symlink-evaluated form docker reports for mount sources.
+// resolveMountTarget turns a possibly relative path into the absolute form
+// mount comparison needs. Symlinks are resolved through the filesystem first:
+// cleaning "link/.." lexically before following the link would erase both
+// components and compare against a directory the operator never configured.
+// When the path does not exist the absolute form still detects overlap with
+// a stale mount source recorded before the deletion; other resolution
+// failures fail closed.
 func resolveMountTarget(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve %q to an absolute path: %w", path, err)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Abs(resolved)
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("resolve %q through the filesystem: %w", path, err)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
-	}
-	return abs, nil
+	return filepath.Abs(path)
 }
 
 // pathsOverlap reports whether two absolute, cleaned paths are equal or one
@@ -295,6 +298,21 @@ func (m *ComposeManager) ProjectVolumes(ctx context.Context, name string) ([]str
 }
 
 // Ps returns the process status for the named project.
+// RemoveVolumes deletes the named docker volumes. Volumes are only ever
+// passed here after their compose project label confirmed ownership, and
+// docker itself refuses removal of a volume a container still uses.
+func (m *ComposeManager) RemoveVolumes(ctx context.Context, volumes []string) error {
+	if len(volumes) == 0 {
+		return nil
+	}
+	args := append([]string{"volume", "rm"}, volumes...)
+	out, err := m.runDocker(ctx, args...)
+	if err != nil {
+		return fmt.Errorf("docker volume rm %s: %w (%s)", strings.Join(volumes, ", "), err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
 func (m *ComposeManager) Ps(ctx context.Context, name string) (string, error) {
 	return m.run(ctx, "-p", name, "ps")
 }

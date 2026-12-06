@@ -120,7 +120,35 @@ func destroyMythic(cc composeControl, localPath, dataDir, name string, force boo
 	if err := cc.Down(ctx, name, localPath, true); err != nil {
 		return fmt.Errorf("destroy Mythic '%s': %w", name, err)
 	}
-	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
+
+	// down -v removes only volumes declared in the current compose file.
+	// Volumes retired by an upgrade (renamed or dropped declarations) still
+	// carry the project label, so destroy removes them explicitly and
+	// verifies nothing is left behind instead of reporting success early.
+	remaining, err := cc.ProjectVolumes(ctx, name)
+	if err != nil {
+		return fmt.Errorf("verify Mythic project '%s' volumes after teardown: %w", name, err)
+	}
+	if len(remaining) > 0 {
+		if rmErr := cc.RemoveVolumes(ctx, remaining); rmErr != nil {
+			fmt.Printf("warning: removing leftover volumes of project '%s': %v\n", name, rmErr)
+		}
+		if remaining, err = cc.ProjectVolumes(ctx, name); err != nil {
+			return fmt.Errorf("verify Mythic project '%s' volumes after teardown: %w", name, err)
+		}
+	}
+	if len(remaining) > 0 {
+		fmt.Printf("Mythic '%s' destroyed (compose project %s; warning: volumes still present: %s)\n", name, name, strings.Join(remaining, ", "))
+	} else {
+		fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
+	}
+
+	// Leftover volumes alone never prove the configured data directory
+	// belongs to this project: with no containers found at lookup, the docker
+	// teardown stands but the host-directory purge is not even offered.
+	if len(containers) == 0 {
+		return nil
+	}
 
 	return purgeMythicData(cc, dataDir, reader)
 }
@@ -130,6 +158,12 @@ func destroyMythic(cc composeControl, localPath, dataDir, name string, force boo
 // directory must not lose its data. The prompt defaults to no; EOF
 // (non-interactive input) also means no.
 func purgeMythicData(cc composeControl, dataDir string, reader *bufio.Reader) error {
+	if dataDir == "" {
+		// No configured data directory: there is nothing to purge, and the
+		// empty path must never reach ReadDir/RemoveAll as a substitute for
+		// the working directory.
+		return nil
+	}
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
