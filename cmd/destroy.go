@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
@@ -88,6 +89,25 @@ func isYes(answer string) bool {
 	return answer == "y" || answer == "yes"
 }
 
+// lookupProjectInventory reads the container and volume inventory that
+// decides whether teardown has work to do. The two Docker daemon queries are
+// independent, so they run concurrently; callers still report container errors
+// before volume errors as they did when the lookups were serial.
+func lookupProjectInventory(ctx context.Context, cc composeControl, name string) (containers, volumes []string, containerErr, volumeErr error) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		containers, containerErr = cc.ProjectContainers(ctx, name)
+	}()
+	go func() {
+		defer wg.Done()
+		volumes, volumeErr = cc.ProjectVolumes(ctx, name)
+	}()
+	wg.Wait()
+	return containers, volumes, containerErr, volumeErr
+}
+
 // destroyMythic tears down the Mythic Compose project (containers, networks
 // and named volumes) and then offers to purge the host-side Mythic data
 // directory. The data purge always asks for confirmation, even with --force,
@@ -106,13 +126,12 @@ func destroyMythic(cc composeControl, localPath string, dataDirFn func() (string
 	// The stricter host-directory guard in purgeMythicData is separate:
 	// leftover volumes alone never prove the data directory belongs to this
 	// project.
-	containers, err := cc.ProjectContainers(ctx, name)
-	if err != nil {
-		return fmt.Errorf("check Mythic project '%s': %w", name, err)
+	containers, volumes, containerErr, volumeErr := lookupProjectInventory(ctx, cc, name)
+	if containerErr != nil {
+		return fmt.Errorf("check Mythic project '%s': %w", name, containerErr)
 	}
-	volumes, err := cc.ProjectVolumes(ctx, name)
-	if err != nil {
-		return fmt.Errorf("check Mythic project '%s' volumes: %w", name, err)
+	if volumeErr != nil {
+		return fmt.Errorf("check Mythic project '%s' volumes: %w", name, volumeErr)
 	}
 	if len(containers) == 0 && len(volumes) == 0 {
 		return fmt.Errorf("no Compose project '%s' found (nothing was destroyed); use --name if the instance runs under a different project name", name)
