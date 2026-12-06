@@ -373,3 +373,111 @@ func TestSamePathOrDescendant(t *testing.T) {
 		t.Error("sibling root matched")
 	}
 }
+
+func TestInstanceConfigResolvesTerminalDotBeforeDerivingSibling(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "sliver")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.RootDir = root + string(filepath.Separator) + "."
+	inst, canonicalBase := InstanceConfigWithBase(cfg, "redteam")
+	if canonicalBase != root {
+		t.Fatalf("canonical base = %q, want %q", canonicalBase, root)
+	}
+	if want := root + "-redteam"; inst.RootDir != want {
+		t.Fatalf("named root = %q, want %q", inst.RootDir, want)
+	}
+}
+
+func TestInstanceConfigResolvesDefaultSymlinkBeforeDerivingSibling(t *testing.T) {
+	base := t.TempDir()
+	nominal := filepath.Join(base, "sliver")
+	target := filepath.Join(base, "sliver-redteam")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, nominal); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.RootDir = nominal
+	inst, canonicalBase := InstanceConfigWithBase(cfg, "redteam")
+	if canonicalBase != target {
+		t.Fatalf("canonical base = %q, want %q", canonicalBase, target)
+	}
+	if want := target + "-redteam"; inst.RootDir != want {
+		t.Fatalf("named root = %q, want %q", inst.RootDir, want)
+	}
+	if err := NewProvider("redteam", inst, canonicalBase).Connect(context.Background()); err != nil {
+		t.Fatalf("named root overlaps canonical default: %v", err)
+	}
+}
+
+func TestDanglingSymlinkDotDotFailsClosed(t *testing.T) {
+	base := t.TempDir()
+	srv := filepath.Join(base, "srv")
+	if err := os.MkdirAll(srv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missingTarget := filepath.Join(base, "missing", "install")
+	if err := os.Symlink(missingTarget, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.RootDir = srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	_, err := NewProvider(DefaultName, cfg).RootHasData()
+	if err == nil {
+		t.Fatal("RootHasData accepted a dangling symlink in root_dir")
+	}
+	if !strings.Contains(err.Error(), "unavailable path") {
+		t.Fatalf("RootHasData error = %v", err)
+	}
+}
+
+func TestStopWorksAfterListenerConfigBecomesInvalid(t *testing.T) {
+	cfg := testConfig(t)
+	p := NewProvider(DefaultName, cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Destroy(context.Background()) })
+
+	p.cfg.Tailscale = true
+	p.cfg.EnableWG = true
+	if err := p.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop after invalid listener edit: %v", err)
+	}
+	_, state, err := p.TrackedState()
+	if err != nil {
+		t.Fatalf("TrackedState: %v", err)
+	}
+	if state != "absent" {
+		t.Fatalf("state = %q, want absent", state)
+	}
+}
+
+func TestNamedInstanceDoesNotBorrowSharedTCPListener(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	cfg := testConfig(t)
+	cfg.Port = port
+	inst, base := InstanceConfigWithBase(cfg, "redteam")
+	p := NewProvider("redteam", inst, base)
+	health, err := p.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if health.Healthy {
+		t.Fatalf("named instance borrowed another instance's listener: %+v", health)
+	}
+	if !strings.Contains(health.Message, "another instance") {
+		t.Fatalf("Health message = %q", health.Message)
+	}
+}

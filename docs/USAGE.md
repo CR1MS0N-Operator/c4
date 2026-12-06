@@ -165,7 +165,7 @@ Use `c4 <command> --help` for subcommands and flags.
 - `deploy` and `start` launch `sliver-server daemon` detached with the configured listener flags, append output to the instance log, and record the process group with a random identity token.
 - `stop` terminates only that verified group and keeps all Sliver data. A second `deploy` while the verified group is running is refused.
 - `destroy` stops the daemon and then asks separately before deleting the instance root. The purge is skipped when any live process still advertises the root through `SLIVER_ROOT_DIR`; broad root locations are refused even when confirmed.
-- Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` uses the disjoint sibling root formed by appending `-<instance>` to that path (for example, `sliver-redteam`), so purging one instance cannot recursively remove another.
+- Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` uses the disjoint sibling root formed by resolving that path and appending `-<instance>` (for example, `sliver-redteam`), so purging one instance cannot recursively remove another.
 - On Linux process identity and root-use checks inspect `/proc`; on other platforms process verification fails closed when identity cannot be established. `status` TCP-probes only the direct mTLS listener mode and reports WireGuard/Tailscale instances from their managed process state.
 - C4 does not yet manage Sliver listeners, callbacks, payloads, generated implants, or operator accounts.
 

@@ -261,3 +261,32 @@ func TestDisplaySliverStatusUsesNamedInstanceProcessRecord(t *testing.T) {
 		t.Fatalf("named status output = %q", text)
 	}
 }
+
+func TestDestroySliverDanglingSymlinkDoesNotPurgeLexicalFallback(t *testing.T) {
+	base := t.TempDir()
+	srv := filepath.Join(base, "srv")
+	wrongRoot := filepath.Join(srv, "sliver")
+	if err := os.MkdirAll(wrongRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrongMarker := filepath.Join(wrongRoot, "operator.cfg")
+	if err := os.WriteFile(wrongMarker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingTarget := filepath.Join(base, "missing", "install")
+	if err := os.Symlink(missingTarget, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testSliverConfig(t)
+	cfg.Sliver.RootDir = srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	cfg.Sliver.LogPath = ""
+	p := sliver.NewProvider(sliver.DefaultName, cfg.Sliver)
+	err := destroySliver(p, true, bufio.NewReader(strings.NewReader("y\n")))
+	if err == nil {
+		t.Fatal("destroySliver accepted a dangling symlink in root_dir")
+	}
+	if _, statErr := os.Stat(wrongMarker); statErr != nil {
+		t.Fatalf("lexical fallback was purged despite unresolved root: %v", statErr)
+	}
+}

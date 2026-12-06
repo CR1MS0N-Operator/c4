@@ -21,7 +21,8 @@ func sliverProvider(nameFlag string) (*sliver.Provider, error) {
 	if err := sliver.ValidateInstanceName(name); err != nil {
 		return nil, err
 	}
-	return sliver.NewProvider(name, sliver.InstanceConfig(rootConfig.Sliver, name)), nil
+	instanceConfig, baseRoot := sliver.InstanceConfigWithBase(rootConfig.Sliver, name)
+	return sliver.NewProvider(name, instanceConfig, baseRoot), nil
 }
 
 func deploySliver(p *sliver.Provider) error {

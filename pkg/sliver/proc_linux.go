@@ -13,9 +13,17 @@ import (
 
 // rootInUse inspects live process environments before deleting a Sliver root.
 // A c4-managed daemon always carries SLIVER_ROOT_DIR; a sliver-server process
-// without it can only use the framework's ~/.sliver default, which is handled
-// conservatively by matching that basename.
+// without it can only use the framework's ~/.sliver default, which is checked
+// after resolving that home symlink and conservatively by basename as well.
 func rootInUse(root string) (bool, error) {
+	defaultHome := ""
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if resolved, err := resolveFilesystemPath(filepath.Join(home, ".sliver")); err == nil {
+			defaultHome = resolved
+		}
+	}
+	defaultHomeOverlaps := defaultHome != "" && (samePathOrDescendant(defaultHome, root) || samePathOrDescendant(root, defaultHome))
+
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, err
@@ -49,7 +57,7 @@ func rootInUse(root string) (bool, error) {
 				return true, nil
 			}
 		}
-		if !rootSet && filepath.Base(root) == ".sliver" && processIsSliverServer(entry.Name()) {
+		if !rootSet && (defaultHomeOverlaps || filepath.Base(root) == ".sliver") && processIsSliverServer(entry.Name()) {
 			return true, nil
 		}
 	}
