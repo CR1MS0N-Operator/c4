@@ -8,10 +8,11 @@ type Type string
 
 // Provider type constants.
 const (
-	TypeMythic Type = "Mythic"
-	TypeSliver Type = "Sliver"
-	TypeHavoc  Type = "Havoc"
-	TypeExec   Type = "Exec"
+	TypeMythic  Type = "Mythic"
+	TypeAdaptix Type = "Adaptix"
+	TypeSliver  Type = "Sliver"
+	TypeHavoc   Type = "Havoc"
+	TypeExec    Type = "Exec"
 )
 
 // Status represents the lifecycle state of a C2 instance.

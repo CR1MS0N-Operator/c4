@@ -8,7 +8,7 @@
 
 **One interface for C2 infrastructure in adversary-emulation environments.**
 
-C4 is a Go CLI for operating C2 infrastructure: native Mythic and Sliver lifecycle operations, Mythic GraphQL API operations, plus operator-configured generic exec-provider wrappers for other frameworks such as Havoc or custom tooling. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
+C4 is a Go CLI for operating C2 infrastructure: native Mythic lifecycle and GraphQL API operations, native AdaptixC2 Compose lifecycle operations, native Sliver daemon lifecycle operations, plus operator-configured generic exec-provider wrappers for other frameworks such as Havoc or custom tooling. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
 
 `Go` `Docker Compose` `GraphQL`
 
@@ -18,7 +18,7 @@ C4 is a Go CLI for operating C2 infrastructure: native Mythic and Sliver lifecyc
 
 ### 01 / Manage the infrastructure
 
-Deploy, start, stop, and destroy an existing Mythic Compose installation or configured Sliver daemon. Check Mythic, Sliver, and configured exec-provider status from the same CLI. Generic exec providers run locally configured commands for other tools.
+Deploy, start, stop, and destroy existing Mythic and AdaptixC2 Compose installations or configured Sliver daemons. Check Mythic, Adaptix, Sliver, and configured exec-provider status from the same CLI. Generic exec providers run locally configured commands for other tools.
 
 ### 02 / Work through one interface
 
@@ -28,13 +28,14 @@ Inspect Mythic listeners, callbacks, and payloads through its GraphQL API. Disco
 
 TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. The global `--json` flag formats logs rather than command results; `c4 detect --json` is the command-specific exception that prints detection results as JSON.
 
-**Current scope:** Mythic, Sliver, and generic exec providers are implemented; there is no dedicated Havoc provider. Mythic uses Docker Compose; Sliver runs as a tracked local `sliver-server daemon` process. `c4 destroy` tears down the selected instance, with host-data deletion always separately confirmed. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+**Current scope:** Mythic API operations, Mythic, AdaptixC2, and Sliver lifecycle support, and generic exec providers are implemented; there is no dedicated Havoc provider. Adaptix support is lifecycle-only for now. Mythic and Adaptix use Docker Compose; Sliver runs as a tracked local `sliver-server daemon` process. `c4 destroy` tears down the selected instance, with host-data deletion always separately confirmed. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
 
 ## C2 support today
 
 | Framework | Current support |
 | --- | --- |
 | **Mythic** | Native integration: Compose deploy/start/stop/destroy operations plus status checks, listener management, and callback/payload listing through the Hasura GraphQL API. |
+| **AdaptixC2** | Native lifecycle integration: build, deploy, start, stop, status, and destroy through the upstream Docker Compose checkout, with generated-profile credential validation. No Adaptix API integration yet. |
 | **Sliver** | Native lifecycle integration: deploy/start/stop/destroy the configured `sliver-server daemon` and check listener/process status. No Sliver API integration yet. |
 | **Havoc** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Havoc API integration. |
 | **Other/custom C2** | Generic exec-provider YAML can run configured start/stop/health commands. Listener, callback, and payload operations remain Mythic-only. |
@@ -49,7 +50,7 @@ c4 --help
 c4 init
 ```
 
-`c4 init` creates `~/.c4/c4.toml` and scans for installed frameworks; it does not install Mythic or configure its credentials. Docker Engine with Compose v2 is required for Mythic lifecycle commands. Before connecting, set the Mythic path, endpoint, admin secret, and [TLS trust](docs/USAGE.md#mythic-tls) in the generated configuration.
+`c4 init` creates `~/.c4/c4.toml` and scans for installed frameworks; it does not install Mythic, clone AdaptixC2, or configure their credentials. Docker Engine with Compose v2 is required for Mythic and Adaptix lifecycle commands. Before connecting, set the Mythic path, endpoint, admin secret, and [TLS trust](docs/USAGE.md#mythic-tls) in the generated configuration; for Adaptix, set its source checkout path and replace its sample profile credentials.
 
 Once configured, inspect your instance:
 

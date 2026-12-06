@@ -67,7 +67,7 @@ func loadExecProviders() ([]*execprovider.Provider, error) {
 var statusCmd = &cobra.Command{
 	Use:   "status [c2]",
 	Short: "Show C2 instance status",
-	Long:  `Display the status of all configured C2 instances, or a specific one if provided.`,
+	Long:  `Display the status of all configured C2 instances, or a specific one if provided. Use --exec when a wrapper name collides with a native provider.`,
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if rootConfig == nil {
@@ -79,6 +79,7 @@ var statusCmd = &cobra.Command{
 			targetC2 = args[0]
 		}
 		nameFlag, _ := cmd.Flags().GetString("name")
+		forceExec, _ := cmd.Flags().GetBool("exec")
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
@@ -86,8 +87,19 @@ var statusCmd = &cobra.Command{
 		fmt.Println(string(rune(0x2500)) + "────────────────────────────────────────────────────────────────────────────")
 
 		checks := make([]func() healthStatus, 0)
-		if targetC2 == "" || targetC2 == "mythic" {
+		if !forceExec && (targetC2 == "" || targetC2 == "mythic") {
 			checks = append(checks, collectMythicStatus)
+		}
+
+		// Adaptix
+		if !forceExec && (targetC2 == "" || targetC2 == "adaptix") {
+			name := instanceProject(nameFlag, "adaptix")
+			checks = append(checks, func() healthStatus { return collectAdaptixStatus(name) })
+		}
+
+		// Sliver
+		if !forceExec && (targetC2 == "" || targetC2 == sliver.DefaultName) {
+			checks = append(checks, func() healthStatus { return collectSliverStatus(nameFlag) })
 		}
 
 		// Exec providers from ~/.c4/providers/*.yaml
@@ -99,23 +111,19 @@ var statusCmd = &cobra.Command{
 			if targetC2 != "" && targetC2 != ep.Name() {
 				continue
 			}
-			// Native provider names are reserved; their YAML wrappers cannot be
-			// reached through lifecycle dispatch and must not duplicate the native row.
-			if ep.Name() == "mythic" || ep.Name() == sliver.DefaultName {
+			// Native provider names are reserved unless --exec explicitly asks
+			// for the wrapper; otherwise their YAML rows duplicate native rows.
+			if !forceExec && (ep.Name() == "mythic" || ep.Name() == "adaptix" || ep.Name() == sliver.DefaultName) {
 				continue
 			}
 			checks = append(checks, func() healthStatus { return collectExecStatus(ep) })
-		}
-
-		if targetC2 == "" || targetC2 == sliver.DefaultName {
-			checks = append(checks, func() healthStatus { return collectSliverStatus(nameFlag) })
 		}
 
 		for _, row := range runHealthChecks(checks) {
 			printHealthStatus(row)
 		}
 
-		if targetC2 == "havoc" {
+		if !forceExec && targetC2 == "havoc" {
 			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "havoc", "Havoc", "Not configured", "", "")
 		}
 
@@ -207,5 +215,6 @@ func collectExecStatus(p *execprovider.Provider) healthStatus {
 }
 
 func init() {
-	statusCmd.Flags().String("name", "", "Sliver instance name (defaults to sliver)")
+	statusCmd.Flags().String("name", "", "instance name for lifecycle providers (defaults to c2 name)")
+	statusCmd.Flags().Bool("exec", false, "select an exec provider even when its name collides with a native provider")
 }

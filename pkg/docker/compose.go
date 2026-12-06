@@ -4,6 +4,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,13 +18,24 @@ import (
 type ComposeManager struct {
 	socket     string
 	composeDir string
+	profiles   []string
 }
 
 // NewComposeManager returns a new ComposeManager.
 func NewComposeManager(socket string, composeDir string) *ComposeManager {
+	return NewComposeManagerWithProfiles(socket, composeDir, nil)
+}
+
+// NewComposeManagerWithProfiles returns a ComposeManager that enables the
+// given Compose profiles on every project-scoped command. Profiles are part
+// of the project model: a provider that keeps build-only and runtime
+// services behind different profiles must use a separate manager for each
+// profile so lifecycle commands never accidentally start the other class.
+func NewComposeManagerWithProfiles(socket string, composeDir string, profiles []string) *ComposeManager {
 	return &ComposeManager{
 		socket:     socket,
 		composeDir: composeDir,
+		profiles:   append([]string(nil), profiles...),
 	}
 }
 
@@ -89,6 +101,20 @@ func (m *ComposeManager) runDocker(ctx context.Context, args ...string) (string,
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		return out.String(), fmt.Errorf("docker %v failed: %w\n%s", args, err, out.String())
+	}
+	return out.String(), nil
+}
+
+// runDockerStdout shells out like runDocker but keeps stderr out of stdout
+// for output meant for machine parsing.
+func (m *ComposeManager) runDockerStdout(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = m.env()
+	var out, errout bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errout
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("docker %v failed: %w\n%s", args, err, errout.String())
 	}
 	return out.String(), nil
 }
@@ -168,10 +194,38 @@ func fileArgs(localPath string) []string {
 	return args
 }
 
+// projectArgs builds the common docker compose options for one project:
+// enabled profiles first, then the explicit project and compose files.
+// Keeping these together prevents lifecycle commands from drifting onto a
+// different profile or implicit directory-derived project name.
+func (m *ComposeManager) projectArgs(name, composeFile string) []string {
+	args := make([]string, 0, len(m.profiles)*2+2)
+	for _, profile := range m.profiles {
+		args = append(args, "--profile", profile)
+	}
+	args = append(args, "-p", name)
+	args = append(args, fileArgs(composeFile)...)
+	return args
+}
+
+// Build runs docker compose build for the named project and compose file.
+func (m *ComposeManager) Build(ctx context.Context, name, composeFile string) error {
+	args := append(m.projectArgs(name, composeFile), "build")
+	_, err := m.run(ctx, args...)
+	return err
+}
+
 // Up runs docker compose up -d for the named project and compose file.
 func (m *ComposeManager) Up(ctx context.Context, name, composeFile string) error {
-	args := append([]string{"-p", name}, fileArgs(composeFile)...)
-	args = append(args, "up", "-d")
+	args := append(m.projectArgs(name, composeFile), "up", "-d")
+	_, err := m.run(ctx, args...)
+	return err
+}
+
+// UpOnce runs docker compose in attached mode until a one-shot service
+// exits. It is for profiled build/extraction containers, not daemons.
+func (m *ComposeManager) UpOnce(ctx context.Context, name, composeFile string) error {
+	args := append(m.projectArgs(name, composeFile), "up", "--abort-on-container-exit")
 	_, err := m.run(ctx, args...)
 	return err
 }
@@ -180,8 +234,7 @@ func (m *ComposeManager) Up(ctx context.Context, name, composeFile string) error
 // When removeVolumes is true, named volumes declared in the compose file are
 // removed as well (-v).
 func (m *ComposeManager) Down(ctx context.Context, name, composeFile string, removeVolumes bool) error {
-	args := append([]string{"-p", name}, fileArgs(composeFile)...)
-	args = append(args, "down")
+	args := append(m.projectArgs(name, composeFile), "down")
 	if removeVolumes {
 		args = append(args, "-v")
 	}
@@ -192,8 +245,7 @@ func (m *ComposeManager) Down(ctx context.Context, name, composeFile string, rem
 // Stop runs docker compose stop for the named project: containers are stopped
 // but kept, along with networks, volumes and data.
 func (m *ComposeManager) Stop(ctx context.Context, name, composeFile string) error {
-	args := append([]string{"-p", name}, fileArgs(composeFile)...)
-	args = append(args, "stop")
+	args := append(m.projectArgs(name, composeFile), "stop")
 	_, err := m.run(ctx, args...)
 	return err
 }
@@ -214,6 +266,71 @@ func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]
 		}
 	}
 	return ids, nil
+}
+
+// ContainerState is the lifecycle state docker reports for one container in
+// a Compose project.
+type ContainerState struct {
+	ID      string
+	Name    string
+	Service string
+	State   string
+	Status  string
+}
+
+// ProjectContainerStates returns the state of every container carrying the
+// named Compose project label. It deliberately queries docker rather than
+// compose ps so status and teardown can still inspect a project whose
+// checked-out compose file is unavailable.
+func (m *ComposeManager) ProjectContainerStates(ctx context.Context, name string) ([]ContainerState, error) {
+	out, err := m.runDocker(ctx, "ps", "-a", "--filter", "label=com.docker.compose.project="+name, "--format", "{{json .}}")
+	if err != nil {
+		return nil, err
+	}
+	return parseContainerStates(out)
+}
+
+// parseContainerStates decodes the one-JSON-object-per-line output of
+// docker ps --format '{{json .}}'.
+func parseContainerStates(out string) ([]ContainerState, error) {
+	var states []ContainerState
+	for i, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var row struct {
+			ID     string `json:"ID"`
+			Names  string `json:"Names"`
+			Labels string `json:"Labels"`
+			State  string `json:"State"`
+			Status string `json:"Status"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			return nil, fmt.Errorf("parse docker container state line %d: %w", i+1, err)
+		}
+		states = append(states, ContainerState{
+			ID:      row.ID,
+			Name:    row.Names,
+			Service: dockerLabel(row.Labels, "com.docker.compose.service"),
+			State:   row.State,
+			Status:  row.Status,
+		})
+	}
+	return states, nil
+}
+
+// dockerLabel reads one key from docker ps's comma-separated Labels field.
+// Compose service names cannot contain commas, so the split is sufficient
+// for the labels lifecycle code consumes.
+func dockerLabel(labels, key string) string {
+	for _, entry := range strings.Split(labels, ",") {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && k == key {
+			return v
+		}
+	}
+	return ""
 }
 
 // MountsInUse reports whether any container — running or stopped, since a
@@ -312,6 +429,16 @@ type composeVolumeModel struct {
 	} `yaml:"volumes"`
 }
 
+type composeServiceModel struct {
+	Services map[string]struct {
+		Volumes []struct {
+			Type   string `yaml:"type"`
+			Source string `yaml:"source"`
+			Target string `yaml:"target"`
+		} `yaml:"volumes"`
+	} `yaml:"services"`
+}
+
 // externalVolumes resolves the effective compose model — overrides included —
 // and returns the docker-level names of volumes declared external. Compose
 // preserves external volumes across teardown by design, but a volume created
@@ -326,7 +453,7 @@ type composeVolumeModel struct {
 // section the specification's merge is last-key-wins, which is all externality
 // resolution needs.
 func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
-	args := append([]string{"-p", name}, fileArgs(composeFile)...)
+	args := m.projectArgs(name, composeFile)
 	// --no-env-resolution keeps config from loading service env files:
 	// those feed the container runtime environment, which teardown does
 	// not need, and a file deleted after deployment must not strand the
@@ -341,6 +468,86 @@ func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile 
 		}
 	}
 	return parseExternalVolumeFiles(ComposeFiles(composeFile))
+}
+
+// ExternalVolumes resolves the docker-level names of volumes declared
+// external in the effective compose model. The result is profile-dependent:
+// callers tearing down a multi-profile project must union the results for
+// every profile they use.
+func (m *ComposeManager) ExternalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
+	return m.externalVolumes(ctx, name, composeFile)
+}
+
+// decodeComposeOutputPath reverses Compose's escaping in rendered config.
+// Compose writes a model that can be read again, so a literal dollar in an
+// interpolated filesystem path is emitted as $$; os.ReadFile needs the
+// literal filesystem path instead.
+func decodeComposeOutputPath(path string) string {
+	return strings.ReplaceAll(path, "$$", "$")
+}
+
+// ServiceVolumeSource resolves the host source mounted at target in one
+// service of the effective compose model. It intentionally fails closed when
+// docker compose cannot render that model: lifecycle security checks must
+// validate the same configuration docker will start, not a guessed default.
+func (m *ComposeManager) ServiceVolumeSource(ctx context.Context, name, composeFile, service, target string) (string, error) {
+	args := append(m.projectArgs(name, composeFile), "config", "--no-env-resolution")
+	out, err := m.runStdout(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	var model composeServiceModel
+	if err := yaml.Unmarshal([]byte(out), &model); err != nil {
+		return "", fmt.Errorf("parse docker compose config: %w", err)
+	}
+	svc, ok := model.Services[service]
+	if !ok {
+		return "", fmt.Errorf("service %q not present in effective compose model", service)
+	}
+	for _, volume := range svc.Volumes {
+		if volume.Target == target {
+			if volume.Type != "bind" {
+				return "", fmt.Errorf("%s in service %q is a %s volume, not a bind-mounted file c4 can validate", target, service, volume.Type)
+			}
+			if volume.Source == "" {
+				return "", fmt.Errorf("%s in service %q has no host source", target, service)
+			}
+			return decodeComposeOutputPath(volume.Source), nil
+		}
+	}
+	return "", fmt.Errorf("service %q does not mount %q", service, target)
+}
+
+type containerMount struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}
+
+// ContainerMountSource resolves the host source mounted at target on an
+// existing container. Unlike compose config, docker inspect describes what
+// the container actually uses, including mounts from an older compose model.
+func (m *ComposeManager) ContainerMountSource(ctx context.Context, containerID, target string) (string, error) {
+	out, err := m.runDockerStdout(ctx, "inspect", "--format", "{{json .Mounts}}", containerID)
+	if err != nil {
+		return "", err
+	}
+	var mounts []containerMount
+	if err := json.Unmarshal([]byte(out), &mounts); err != nil {
+		return "", fmt.Errorf("parse docker inspect mounts: %w", err)
+	}
+	for _, mount := range mounts {
+		if mount.Destination == target {
+			if mount.Type != "bind" {
+				return "", fmt.Errorf("%s in container %s is a %s mount, not a bind-mounted file c4 can validate", target, containerID, mount.Type)
+			}
+			if mount.Source == "" {
+				return "", fmt.Errorf("%s in container %s has no host source", target, containerID)
+			}
+			return mount.Source, nil
+		}
+	}
+	return "", fmt.Errorf("container %s does not mount %q", containerID, target)
 }
 
 // modelExternalNames reads the normalized docker compose config model.
