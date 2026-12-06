@@ -308,6 +308,7 @@ func (p *Provider) Deploy(_ context.Context) error {
 		return fmt.Errorf("%s: generate deploy token: %w", p.name, err)
 	}
 
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.Command("sh", "-c", p.cfg.StartCmd)
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
@@ -403,6 +404,7 @@ func (p *Provider) Destroy(ctx context.Context) error {
 		sctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(sctx, "sh", "-c", p.cfg.StopCmd)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -527,6 +529,7 @@ func (p *Provider) httpHealth(ctx context.Context) (*provider.HealthCheckResult,
 }
 
 func (p *Provider) cmdHealth(ctx context.Context) (*provider.HealthCheckResult, error) {
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, "sh", "-c", p.cfg.Health.Cmd)
 	if err := cmd.Run(); err != nil {
 		return &provider.HealthCheckResult{

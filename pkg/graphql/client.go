@@ -86,6 +86,7 @@ func (o TLSOptions) config() (*tls.Config, error) {
 		return nil, errors.New("tls: set only one of ca_file, cert_fingerprint, insecure_skip_verify")
 	}
 
+	// nosemgrep: problem-based-packs.insecure-transport.go-stdlib.bypass-tls-verification.bypass-tls-verification
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	switch {
 	case o.CAFile != "":

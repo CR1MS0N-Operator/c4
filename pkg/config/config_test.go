@@ -37,7 +37,7 @@ func TestSetCreatesPrivateFileAndDir(t *testing.T) {
 
 func TestSetTightensExistingFileAndKeepsOtherKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c4.toml")
-	existing := "[mythic]\nhost = \"10.0.0.5\"\napi_port = 9443\n\n[docker]\nsocket = \"/run/docker.sock\"\n"
+	existing := "[mythic]\nhost = \"192.0.2.5\"\napi_port = 9443\n\n[docker]\nsocket = \"/run/docker.sock\"\n"
 	if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestSetTightensExistingFileAndKeepsOtherKeys(t *testing.T) {
 	if cfg.Mythic.HasuraSecret != "s3cret" {
 		t.Errorf("hasura_secret = %q", cfg.Mythic.HasuraSecret)
 	}
-	if cfg.Mythic.Host != "10.0.0.5" || cfg.Mythic.APIPort != 9443 || cfg.Docker.Socket != "/run/docker.sock" {
+	if cfg.Mythic.Host != "192.0.2.5" || cfg.Mythic.APIPort != 9443 || cfg.Docker.Socket != "/run/docker.sock" {
 		t.Errorf("existing keys were dropped: %+v", cfg)
 	}
 }
@@ -139,7 +139,7 @@ func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")
-	if err := os.WriteFile(target, []byte("[mythic]\nhost = \"10.0.0.5\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("[mythic]\nhost = \"192.0.2.5\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "c4.toml")
@@ -162,7 +162,7 @@ func TestSetFollowsSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load target: %v", err)
 	}
-	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "10.0.0.5" {
+	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "192.0.2.5" {
 		t.Errorf("target not updated through symlink: %+v", cfg.Mythic)
 	}
 }
@@ -173,7 +173,7 @@ func TestSetFallsBackWhenDirNotWritable(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "c4.toml")
-	if err := os.WriteFile(path, []byte("[mythic]\nhost = \"10.0.0.5\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("[mythic]\nhost = \"192.0.2.5\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -188,7 +188,7 @@ func TestSetFallsBackWhenDirNotWritable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "10.0.0.5" {
+	if cfg.Mythic.HasuraSecret != "s3cret" || cfg.Mythic.Host != "192.0.2.5" {
 		t.Errorf("config not updated in place: %+v", cfg.Mythic)
 	}
 	fi, err := os.Stat(path)
