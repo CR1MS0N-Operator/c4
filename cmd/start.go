@@ -27,23 +27,25 @@ var startCmd = &cobra.Command{
 }
 
 func startMythic(name string) error {
-	dm, localPath, err := mythicCompose()
+	p, err := configuredMythicProvider(name)
 	if err != nil {
 		return err
 	}
+	localPath := rootConfig.Mythic.LocalPath
 
 	rootLogger.Info().Str("name", name).Str("path", localPath).Msg("starting Mythic")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	if err := dm.Up(ctx, name, localPath); err != nil {
-		return fmt.Errorf("starting Mythic: %w", err)
+	if err := p.Start(ctx); err != nil {
+		return err
 	}
 
 	fmt.Printf("Mythic '%s' started\n", name)
-	fmt.Printf("  Web UI: https://127.0.0.1:7443\n")
-	fmt.Printf("  GraphQL: https://127.0.0.1:7443/graphql/\n")
+	web, graphQL := mythicURLs(rootConfig.Mythic)
+	fmt.Printf("  Web UI: %s\n", web)
+	fmt.Printf("  GraphQL: %s\n", graphQL)
 	return nil
 }
 

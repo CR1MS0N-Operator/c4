@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
@@ -53,7 +52,10 @@ func listMythicCallbacks() error {
 		return fmt.Errorf("hasura_secret not configured — set in c4.toml or C4_MYTHIC_HASURA_SECRET env var")
 	}
 
-	p := mythic.NewMythicProvider("mythic", rootConfig.Mythic)
+	p, err := configuredMythicProvider("mythic")
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

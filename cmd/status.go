@@ -52,6 +52,7 @@ var statusCmd = &cobra.Command{
 		if len(args) == 1 {
 			targetC2 = args[0]
 		}
+		nameFlag, _ := cmd.Flags().GetString("name")
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
@@ -60,7 +61,7 @@ var statusCmd = &cobra.Command{
 
 		// Mythic
 		if targetC2 == "" || targetC2 == "mythic" {
-			displayMythicStatus()
+			displayMythicStatus(mythicProject(nameFlag, "mythic"))
 		}
 
 		// Exec providers from ~/.c4/providers/*.yaml
@@ -86,9 +87,17 @@ var statusCmd = &cobra.Command{
 	},
 }
 
-func displayMythicStatus() {
+func init() {
+	statusCmd.Flags().String("name", "", "Mythic instance name (defaults to c2 name)")
+}
+
+func displayMythicStatus(name string) {
 	cfg := rootConfig.Mythic
-	p := mythic.NewMythicProvider("mythic", cfg)
+	p, err := configuredMythicProvider(name)
+	if err != nil {
+		printHealthTable(rootLogger, name, "Mythic", "Error", "", "", err.Error())
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -99,28 +108,74 @@ func displayMythicStatus() {
 		version = "latest"
 	}
 
+	lifecycle, err := p.Status(ctx)
+	if err != nil {
+		printHealthTable(rootLogger, name, "Mythic", "Error", host, version, err.Error())
+		return
+	}
+
+	if state, message, terminal := mythicLifecyclePresentation(lifecycle); terminal {
+		printHealthTable(rootLogger, name, "Mythic", state, host, version, message)
+		return
+	}
+
+	composeNote := mythicComposeNote(lifecycle)
+
 	if cfg.HasuraSecret == "" {
-		printHealthTable(rootLogger, "mythic", "Mythic", "No secret", host, version, "hasura_secret not configured")
+		status := "Running"
+		if lifecycle.State == mythic.LifecycleNotDeployed {
+			status = "Not deployed"
+		}
+		printHealthTable(rootLogger, name, "Mythic", status, host, version,
+			composeNote+"; hasura_secret not configured")
 		return
 	}
 
 	if err := p.Connect(ctx); err != nil {
-		printHealthTable(rootLogger, "mythic", "Mythic", "Unreachable", host, version, err.Error())
+		printHealthTable(rootLogger, name, "Mythic", "Unreachable", host, version,
+			fmt.Sprintf("%s; %s", composeNote, err.Error()))
 		return
 	}
 	defer p.Disconnect(context.Background())
 
 	health, err := p.Health(ctx)
 	if err != nil {
-		printHealthTable(rootLogger, "mythic", "Mythic", "Error", host, version, err.Error())
+		printHealthTable(rootLogger, name, "Mythic", "Error", host, version,
+			fmt.Sprintf("%s; %s", composeNote, err.Error()))
 		return
 	}
 
+	status := "Unhealthy"
 	if health.Healthy {
-		printHealthTable(rootLogger, "mythic", "Mythic", "Running", host, version, health.Message)
-	} else {
-		printHealthTable(rootLogger, "mythic", "Mythic", "Unhealthy", host, version, health.Message)
+		status = "Running"
 	}
+	printHealthTable(rootLogger, name, "Mythic", status, host, version,
+		fmt.Sprintf("%s; %s", composeNote, health.Message))
+}
+
+// mythicLifecyclePresentation maps a compose lifecycle state onto the status
+// row. Stopped and degraded states are terminal because API health cannot
+// make a partially stopped deployment healthy; running and absent states fall
+// through to the GraphQL health check.
+func mythicLifecyclePresentation(lifecycle *mythic.LifecycleStatus) (state, message string, terminal bool) {
+	switch lifecycle.State {
+	case mythic.LifecycleStopped:
+		message := fmt.Sprintf("0/%d containers running", lifecycle.Containers)
+		if lifecycle.Containers == 0 {
+			message = fmt.Sprintf("no containers; %d compose volumes remain", lifecycle.Volumes)
+		}
+		return "Stopped", message, true
+	case mythic.LifecycleDegraded:
+		return "Degraded", fmt.Sprintf("%d/%d containers running", lifecycle.Running, lifecycle.Containers), true
+	}
+	return "", "", false
+}
+
+func mythicComposeNote(lifecycle *mythic.LifecycleStatus) string {
+	if lifecycle.State == mythic.LifecycleNotDeployed {
+		return "no local Compose project"
+	}
+	return fmt.Sprintf("%d/%d containers running", lifecycle.Running, lifecycle.Containers)
 }
 
 func displayExecStatus(p *execprovider.Provider) {

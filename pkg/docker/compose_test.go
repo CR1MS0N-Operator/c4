@@ -338,3 +338,16 @@ func TestParseExternalVolumeFilesAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestParseContainerIDs(t *testing.T) {
+	got := parseContainerIDs(" abc123\n\ndef456 \r\n")
+	want := []string{"abc123", "def456"}
+	if len(got) != len(want) {
+		t.Fatalf("parseContainerIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("parseContainerIDs = %v, want %v", got, want)
+		}
+	}
+}

@@ -3,23 +3,27 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
+	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
 )
 
-// composeControl is the slice of docker.ComposeManager the lifecycle commands
-// use. It exists so tests can substitute a fake; *docker.ComposeManager
-// satisfies it.
-type composeControl interface {
-	Up(ctx context.Context, name, composeFile string) error
-	Down(ctx context.Context, name, composeFile string, removeVolumes bool) error
-	Stop(ctx context.Context, name, composeFile string) error
-	ProjectContainers(ctx context.Context, name string) ([]string, error)
-	ProjectVolumes(ctx context.Context, name string) ([]string, error)
-	RemoveRetiredVolumes(ctx context.Context, name, composeFile string) ([]string, error)
+// mythicLifecycle is the provider lifecycle used by destroy. The interface
+// keeps confirmation and host-directory purge handling testable without
+// invoking Docker.
+type mythicLifecycle interface {
+	Status(ctx context.Context) (*mythic.LifecycleStatus, error)
+	Destroy(ctx context.Context) error
+}
+
+// mountChecker is the mount-audit slice of docker.ComposeManager used before
+// deleting the host-side Mythic data directory.
+type mountChecker interface {
 	MountsInUse(ctx context.Context, path string) (bool, error)
 }
 
@@ -34,17 +38,35 @@ func mythicProject(nameFlag, c2 string) string {
 	return c2
 }
 
-// mythicCompose returns the compose manager and local path for the Mythic
-// instance described by rootConfig.
-func mythicCompose() (*docker.ComposeManager, string, error) {
+// configuredMythicProvider returns the Mythic provider wired to the Docker
+// socket selected in c4.toml. Commands that only need GraphQL use the same
+// constructor so every Mythic path shares one configuration model.
+func configuredMythicProvider(name string) (*mythic.MythicProvider, error) {
 	if rootConfig == nil {
-		return nil, "", fmt.Errorf("config not loaded")
+		return nil, fmt.Errorf("config not loaded")
 	}
-	localPath := rootConfig.Mythic.LocalPath
-	if localPath == "" {
-		return nil, "", fmt.Errorf("mythic.local_path not set in config")
+	return mythic.NewMythicProviderWithDocker(name, rootConfig.Mythic, rootConfig.Docker.Socket), nil
+}
+
+// mythicURLs returns the operator-facing Mythic web and GraphQL endpoints
+// from configuration rather than assuming a loopback deployment.
+func mythicURLs(cfg config.C2Config) (web, graphql string) {
+	scheme := "http"
+	if cfg.SSL {
+		scheme = "https"
 	}
-	return docker.NewComposeManager(rootConfig.Docker.Socket, ""), localPath, nil
+	hostPort := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.APIPort))
+	web = fmt.Sprintf("%s://%s", scheme, hostPort)
+	return web, web + "/graphql/"
+}
+
+// mythicMountChecker returns the compose manager used to audit host bind
+// mounts before the optional Mythic data-directory purge.
+func mythicMountChecker() (mountChecker, error) {
+	if rootConfig == nil {
+		return nil, fmt.Errorf("config not loaded")
+	}
+	return docker.NewComposeManager(rootConfig.Docker.Socket, ""), nil
 }
 
 // mythicDataDir returns the configured Mythic data directory as the

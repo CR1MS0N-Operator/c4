@@ -134,7 +134,7 @@ Use `c4 <command> --help` for subcommands and flags.
 | `c4 start mythic [--name <instance>]` | Run `docker compose -p <instance> up -d` for the configured Mythic Compose files. Only Mythic is supported. |
 | `c4 stop mythic [--name <instance>]` | Run `docker compose -p <instance> stop` after verifying the project exists. Containers, volumes, and data are kept. Only Mythic is supported. |
 | `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For an exec provider, run its configured teardown after confirmation. |
-| `c4 status [c2]` | Show Mythic and exec-provider status, or filter by exact name. When requested directly, `sliver` and `havoc` include hard-coded native-provider `Not configured` rows even when an exec provider of the same name is configured. |
+| `c4 status [c2] [--name <instance>]` | Show Mythic Compose lifecycle and API health plus exec-provider status, or filter by exact name. When requested directly, `sliver` and `havoc` include hard-coded native-provider `Not configured` rows even when an exec provider of the same name is configured. |
 | `c4 listener list [c2]` | List Mythic C2 profiles. Only `mythic` is supported. |
 | `c4 listener start <name> [--c2 mythic]` | Start a Mythic C2 profile by name, creating it when absent. |
 | `c4 listener stop <id> [--c2 mythic]` | Stop a Mythic C2 profile by numeric ID. |
@@ -149,7 +149,7 @@ Use `c4 <command> --help` for subcommands and flags.
 
 ### Mythic lifecycle details
 
-- `deploy`, `start`, `stop`, and `destroy` all accept `--name` for Mythic and resolve the same Compose project name. Without `--name`, the project is `mythic`.
+- `deploy`, `start`, `stop`, `status`, and `destroy` all accept `--name` for Mythic and resolve the same Compose project name. Without `--name`, the project is `mythic`.
 - `mythic.local_path` may be a project directory or a direct Compose file path. Directory mode includes the matching Compose override file when present.
 - `stop mythic` uses `docker compose stop`: containers are stopped but kept, along with networks, volumes, and data.
 - `destroy mythic` first verifies that the named project has containers or Compose-labeled volumes, then uses `docker compose down -v`. It also removes retired non-external volumes left by older Compose declarations and reports any volumes that remain.

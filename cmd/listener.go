@@ -18,11 +18,7 @@ var listenerCmd = &cobra.Command{
 }
 
 func getMythicProvider() (*mythic.MythicProvider, error) {
-	if rootConfig == nil {
-		return nil, fmt.Errorf("config not loaded")
-	}
-	cfg := rootConfig.Mythic
-	return mythic.NewMythicProvider("mythic", cfg), nil
+	return configuredMythicProvider("mythic")
 }
 
 func connectMythicProvider(ctx context.Context, p *mythic.MythicProvider) error {

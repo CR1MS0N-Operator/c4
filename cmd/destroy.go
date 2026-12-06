@@ -27,11 +27,15 @@ var destroyCmd = &cobra.Command{
 
 		if c2 == "mythic" {
 			name := mythicProject(nameFlag, c2)
-			dm, localPath, err := mythicCompose()
+			p, err := configuredMythicProvider(name)
 			if err != nil {
 				return err
 			}
-			return destroyMythic(dm, localPath, mythicDataDir, name, force, bufio.NewReader(os.Stdin))
+			mounts, err := mythicMountChecker()
+			if err != nil {
+				return err
+			}
+			return destroyMythic(p, mounts, mythicDataDir, name, force, bufio.NewReader(os.Stdin))
 		}
 
 		if !force {
@@ -77,27 +81,19 @@ func isYes(answer string) bool {
 // because it deletes files outside Docker.
 //
 // Safety: compose exits zero even when the named project does not exist, so
-// the purge must never be inferred from down succeeding. The project is
-// required to have containers before anything is torn down, and the purge is
-// only offered when no remaining container still mounts the data directory.
-func destroyMythic(cc composeControl, localPath string, dataDirFn func() (string, error), name string, force bool, reader *bufio.Reader) error {
+// the purge must never be inferred from down succeeding. Docker teardown runs
+// only after Status finds project-owned containers or volumes, and the purge
+// is offered only when containers existed and no other container still mounts
+// the data directory.
+func destroyMythic(lc mythicLifecycle, mounts mountChecker, dataDirFn func() (string, error), name string, force bool, reader *bufio.Reader) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	// Docker teardown has work to do when the project has containers or
-	// leftover compose-labeled volumes (down without -v leaves those behind).
-	// The stricter host-directory guard in purgeMythicData is separate:
-	// leftover volumes alone never prove the data directory belongs to this
-	// project.
-	containers, err := cc.ProjectContainers(ctx, name)
+	status, err := lc.Status(ctx)
 	if err != nil {
 		return fmt.Errorf("check Mythic project '%s': %w", name, err)
 	}
-	volumes, err := cc.ProjectVolumes(ctx, name)
-	if err != nil {
-		return fmt.Errorf("check Mythic project '%s' volumes: %w", name, err)
-	}
-	if len(containers) == 0 && len(volumes) == 0 {
+	if !status.Exists() {
 		return fmt.Errorf("no Compose project '%s' found (nothing was destroyed); use --name if the instance runs under a different project name", name)
 	}
 
@@ -113,30 +109,15 @@ func destroyMythic(cc composeControl, localPath string, dataDirFn func() (string
 		}
 	}
 
-	if err := cc.Down(ctx, name, localPath, true); err != nil {
+	if err := lc.Destroy(ctx); err != nil {
 		return fmt.Errorf("destroy Mythic '%s': %w", name, err)
 	}
-
-	// down -v removes only volumes declared in the current compose file.
-	// Volumes retired by an upgrade (renamed or dropped declarations) still
-	// carry the project label, so destroy removes them explicitly — except
-	// volumes the effective compose model declares external, which the
-	// operator means to survive teardown — and verifies nothing else is
-	// left behind instead of reporting success early.
-	remaining, err := cc.RemoveRetiredVolumes(ctx, name, localPath)
-	if err != nil {
-		return fmt.Errorf("clean up leftover volumes of Mythic project '%s': %w", name, err)
-	}
-	if len(remaining) > 0 {
-		fmt.Printf("Mythic '%s' destroyed (compose project %s; warning: volumes still present: %s)\n", name, name, strings.Join(remaining, ", "))
-	} else {
-		fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
-	}
+	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
 
 	// Leftover volumes alone never prove the configured data directory
 	// belongs to this project: with no containers found at lookup, the docker
 	// teardown stands but the host-directory purge is not even offered.
-	if len(containers) == 0 {
+	if status.Containers == 0 {
 		return nil
 	}
 
@@ -151,14 +132,14 @@ func destroyMythic(cc composeControl, localPath string, dataDirFn func() (string
 		return nil
 	}
 
-	return purgeMythicData(cc, dataDir, reader)
+	return purgeMythicData(mounts, dataDir, reader)
 }
 
 // purgeMythicData offers to delete the Mythic data directory, but only when
 // no running container still mounts it — another installation using the same
 // directory must not lose its data. The prompt defaults to no; EOF
 // (non-interactive input) also means no.
-func purgeMythicData(cc composeControl, dataDir string, reader *bufio.Reader) error {
+func purgeMythicData(cc mountChecker, dataDir string, reader *bufio.Reader) error {
 	if dataDir == "" {
 		// No configured data directory: there is nothing to purge, and the
 		// empty path must never reach ReadDir/RemoveAll as a substitute for
