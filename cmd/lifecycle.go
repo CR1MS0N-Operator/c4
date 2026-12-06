@@ -27,15 +27,21 @@ type mountChecker interface {
 	MountsInUse(ctx context.Context, path string) (bool, error)
 }
 
-// mythicProject returns the Compose project name for Mythic lifecycle
-// commands: the --name flag value when given, otherwise the C2 name
-// ("mythic"). deploy/start/stop/destroy all resolve the name through this
-// helper so they always address the same Compose project.
-func mythicProject(nameFlag, c2 string) string {
+// instanceProject returns the Compose project name for lifecycle commands:
+// the --name flag value when given, otherwise the C2 name. deploy/start,
+// stop/destroy all resolve the name through this helper so they always
+// address the same Compose project.
+func instanceProject(nameFlag, c2 string) string {
 	if nameFlag != "" {
 		return nameFlag
 	}
 	return c2
+}
+
+// mythicProject returns the Compose project name for Mythic lifecycle
+// commands.
+func mythicProject(nameFlag, c2 string) string {
+	return instanceProject(nameFlag, c2)
 }
 
 // configuredMythicProvider returns the Mythic provider wired to the Docker

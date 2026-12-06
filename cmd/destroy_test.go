@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/spf13/cobra"
 )
 
 // fakeCompose records calls and lets tests script project existence and
@@ -455,5 +458,112 @@ func TestDestroySkipsResolutionWhenNoContainers(t *testing.T) {
 	reader := bufio.NewReader(strings.NewReader("y\n"))
 	if err := destroyMythic(cc, cc, resolver, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
+	}
+}
+
+func TestLifecycleCommandsExposeExecSelectionFlag(t *testing.T) {
+	for _, command := range []*cobra.Command{deployCmd, destroyCmd, statusCmd} {
+		if command.Flags().Lookup("exec") == nil {
+			t.Fatalf("%s does not expose --exec", command.Name())
+		}
+	}
+}
+
+func writeDispatchProvider(t *testing.T, dir, fileName, providerName, marker string) {
+	t.Helper()
+	content := "type: exec\n" +
+		"name: " + strconv.Quote(providerName) + "\n" +
+		"start: \"true\"\n" +
+		"stop: 'printf stopped > " + marker + "'\n" +
+		"timeout: 1\n"
+	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecFlagSelectsCollidingWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider dispatch uses POSIX shell commands")
+	}
+	for _, providerName := range []string{"adaptix", "sliver"} {
+		t.Run(providerName, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			providersDir := filepath.Join(home, ".c4", "providers")
+			if err := os.MkdirAll(providersDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(home, providerName+"-wrapper-stopped")
+			writeDispatchProvider(t, providersDir, "wrapper.yaml", providerName, marker)
+
+			if err := deployCmd.Flags().Set("exec", "true"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = deployCmd.Flags().Set("exec", "false") }()
+			if err := deployCmd.RunE(deployCmd, []string{providerName}); err != nil {
+				t.Fatalf("deploy colliding wrapper: %v", err)
+			}
+
+			if err := destroyCmd.Flags().Set("exec", "true"); err != nil {
+				t.Fatal(err)
+			}
+			if err := destroyCmd.Flags().Set("force", "true"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = destroyCmd.Flags().Set("exec", "false")
+				_ = destroyCmd.Flags().Set("force", "false")
+			}()
+			if err := destroyCmd.RunE(destroyCmd, []string{providerName}); err != nil {
+				t.Fatalf("destroy colliding wrapper: %v", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("colliding wrapper was not selected: %v", err)
+			}
+		})
+	}
+}
+
+func TestExecDispatchMatchesSlashNamesExactly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider dispatch uses POSIX shell commands")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	providersDir := filepath.Join(home, ".c4", "providers")
+	if err := os.MkdirAll(providersDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workerMarker := filepath.Join(home, "worker-stopped")
+	slashMarker := filepath.Join(home, "slash-worker-stopped")
+	writeDispatchProvider(t, providersDir, "worker.yaml", "worker", workerMarker)
+	writeDispatchProvider(t, providersDir, "slash-worker.yaml", "exec/worker", slashMarker)
+
+	if err := deployCmd.Flags().Set("exec", "true"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deployCmd.Flags().Set("exec", "false") }()
+	if err := deployCmd.RunE(deployCmd, []string{"exec/worker"}); err != nil {
+		t.Fatalf("deploy slash-named wrapper: %v", err)
+	}
+
+	if err := destroyCmd.Flags().Set("exec", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := destroyCmd.Flags().Set("force", "true"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = destroyCmd.Flags().Set("exec", "false")
+		_ = destroyCmd.Flags().Set("force", "false")
+	}()
+	if err := destroyCmd.RunE(destroyCmd, []string{"exec/worker"}); err != nil {
+		t.Fatalf("destroy slash-named wrapper: %v", err)
+	}
+	if _, err := os.Stat(slashMarker); err != nil {
+		t.Fatalf("slash-named wrapper was not selected: %v", err)
+	}
+	if _, err := os.Stat(workerMarker); !os.IsNotExist(err) {
+		t.Fatalf("similarly named worker was selected instead: stat err %v", err)
 	}
 }

@@ -13,14 +13,21 @@ import (
 var deployCmd = &cobra.Command{
 	Use:   "deploy <c2>",
 	Short: "Deploy or start a C2 instance",
-	Long:  `Deploy or start a C2 instance such as mythic. For exec providers, runs the configured start command.`,
+	Long:  `Deploy or start a C2 instance such as mythic, adaptix, or sliver. For exec providers, runs the configured start command; use --exec when a wrapper name collides with a native provider.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c2 := args[0]
+		forceExec, _ := cmd.Flags().GetBool("exec")
+		if forceExec {
+			return deployExec(c2)
+		}
 		switch c2 {
 		case "mythic":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return deployMythic(mythicProject(nameFlag, c2))
+		case "adaptix":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			return deployAdaptix(instanceProject(nameFlag, c2))
 		case "sliver":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			p, err := sliverProvider(nameFlag)
@@ -90,4 +97,5 @@ func deployExec(name string) error {
 
 func init() {
 	deployCmd.Flags().String("name", "", "instance name (defaults to c2 name)")
+	deployCmd.Flags().Bool("exec", false, "select an exec provider even when its name collides with a native provider")
 }

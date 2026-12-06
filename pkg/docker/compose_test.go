@@ -365,6 +365,146 @@ func TestProjectContainerArgsRunningFilter(t *testing.T) {
 	}
 }
 
+func TestProjectArgsIncludeProfilesBeforeProject(t *testing.T) {
+	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
+	got := strings.Join(m.projectArgs("redteam", "/checkout"), " ")
+	want := "--profile runtime -p redteam -f /checkout"
+	if got != want {
+		t.Fatalf("projectArgs = %q, want %q", got, want)
+	}
+}
+
+func TestProjectArgsWithoutProfilesKeepLegacyOrder(t *testing.T) {
+	m := NewComposeManager("", "")
+	got := strings.Join(m.projectArgs("mythic", "/checkout"), " ")
+	want := "-p mythic -f /checkout"
+	if got != want {
+		t.Fatalf("projectArgs = %q, want %q", got, want)
+	}
+}
+
+func TestParseContainerStates(t *testing.T) {
+	out := `{"ID":"abc123","Names":"adaptix-server-runtime","Labels":"com.docker.compose.project=redteam,com.docker.compose.service=adaptix-server-runtime","State":"running","Status":"Up 2 minutes"}
+{"ID":"def456","Names":"adaptix-builder","Labels":"com.docker.compose.project=redteam,com.docker.compose.service=server-ext-builder","State":"exited","Status":"Exited (0)"}
+`
+	states, err := parseContainerStates(out)
+	if err != nil {
+		t.Fatalf("parseContainerStates: %v", err)
+	}
+	if len(states) != 2 {
+		t.Fatalf("len(states) = %d, want 2", len(states))
+	}
+	if states[0].ID != "abc123" || states[0].Name != "adaptix-server-runtime" || states[0].Service != "adaptix-server-runtime" || states[0].State != "running" {
+		t.Errorf("first state decoded incorrectly: %+v", states[0])
+	}
+	if states[1].Service != "server-ext-builder" || states[1].Status != "Exited (0)" {
+		t.Errorf("second state decoded incorrectly: %+v", states[1])
+	}
+}
+
+func TestParseContainerStatesRejectsMalformedJSON(t *testing.T) {
+	if _, err := parseContainerStates("{not-json}\n"); err == nil {
+		t.Fatal("malformed docker output must surface an error")
+	}
+}
+
+// Regression for the Adaptix lifecycle command shape: build and one-shot
+// extraction must carry both the explicit project and the build profile. If
+// either is dropped, c4 manages a different Compose project or starts the
+// wrong class of service.
+func TestProfiledLifecycleCommandsShellOutWithProfile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker executable uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "docker.log")
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$C4_DOCKER_LOG\"\nexit 0\n"
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("C4_DOCKER_LOG", logPath)
+
+	checkout := filepath.Join(dir, "checkout")
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	composePath := filepath.Join(checkout, "docker-compose.yml")
+	if err := os.WriteFile(composePath, []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewComposeManagerWithProfiles("", "", []string{"build-server-ext"})
+	if err := m.Build(context.Background(), "redteam", checkout); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := m.UpOnce(context.Background(), "redteam", checkout); err != nil {
+		t.Fatalf("UpOnce: %v", err)
+	}
+
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "compose --profile build-server-ext -p redteam -f " + composePath + " build\n" +
+		"compose --profile build-server-ext -p redteam -f " + composePath + " up --abort-on-container-exit\n"
+	if string(data) != want {
+		t.Fatalf("docker invocations = %q, want %q", data, want)
+	}
+}
+
+func TestServiceVolumeSourceReadsEffectiveComposeModel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker executable uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := `#!/bin/sh
+cat <<'YAML'
+services:
+  adaptix-server-runtime:
+    volumes:
+      - type: bind
+        source: /operator/profile.yaml
+        target: /app/profile.yaml
+        read_only: true
+YAML
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	checkout := filepath.Join(dir, "checkout")
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "docker-compose.yml"), []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
+	source, err := m.ServiceVolumeSource(context.Background(), "redteam", checkout, "adaptix-server-runtime", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ServiceVolumeSource: %v", err)
+	}
+	if source != "/operator/profile.yaml" {
+		t.Fatalf("ServiceVolumeSource = %q", source)
+	}
+	if _, err := m.ServiceVolumeSource(context.Background(), "redteam", checkout, "adaptix-server-runtime", "/missing"); err == nil {
+		t.Fatal("missing target must fail closed")
+	}
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
@@ -393,6 +533,9 @@ case "$*" in
     ;;
   *config\ --no-env-resolution)
     cat "$state/config.yaml"
+    ;;
+  inspect*)
+    cat "$state/mounts.json"
     ;;
 esac
 `
@@ -499,5 +642,47 @@ func TestRemoveRetiredVolumesSkipsSecondListWhenAllExternal(t *testing.T) {
 	}
 	if got := countDockerCalls(calls, "volume ls"); got != 1 {
 		t.Fatalf("volume ls calls = %d, want 1 without mutation: %v", got, calls)
+	}
+}
+
+func TestServiceVolumeSourceDecodesRenderedDollarEscaping(t *testing.T) {
+	stateDir, _ := installFakeDocker(t)
+	configYAML := `services:
+  adaptix-server-runtime:
+    volumes:
+      - type: bind
+        source: /operator/$$profiles/profile.yaml
+        target: /app/profile.yaml
+`
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(configYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
+	source, err := m.ServiceVolumeSource(context.Background(), "redteam", filepath.Join(stateDir, "compose.yaml"), "adaptix-server-runtime", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ServiceVolumeSource: %v", err)
+	}
+	want := "/operator/$profiles/profile.yaml"
+	if source != want {
+		t.Fatalf("ServiceVolumeSource = %q, want %q", source, want)
+	}
+}
+
+func TestContainerMountSourceReadsInspectedContainer(t *testing.T) {
+	stateDir, _ := installFakeDocker(t)
+	mounts := `[{"Type":"bind","Source":"/operator/current.yaml","Destination":"/app/profile.yaml","Mode":"ro","RW":false}]`
+	if err := os.WriteFile(filepath.Join(stateDir, "mounts.json"), []byte(mounts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewComposeManager("", "")
+	source, err := m.ContainerMountSource(context.Background(), "container-id", "/app/profile.yaml")
+	if err != nil {
+		t.Fatalf("ContainerMountSource: %v", err)
+	}
+	if source != "/operator/current.yaml" {
+		t.Fatalf("ContainerMountSource = %q", source)
+	}
+	if _, err := m.ContainerMountSource(context.Background(), "container-id", "/missing"); err == nil {
+		t.Fatal("missing inspected mount must fail closed")
 	}
 }
