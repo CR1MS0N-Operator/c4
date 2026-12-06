@@ -109,6 +109,59 @@ func TestConnectServerPortFallback(t *testing.T) {
 	})
 }
 
+func TestHealthReusesConnectProbeOnce(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(operatorHandler(&hits))
+	defer srv.Close()
+
+	cfg := config.C2Config{Host: "127.0.0.1", APIPort: port(t, srv), HasuraSecret: "s", SSL: false}
+	p := NewMythicProvider("mythic", cfg)
+	if err := p.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("operator queries after Connect = %d, want 1", got)
+	}
+
+	health, err := p.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if !health.Healthy || health.Message != "connected as op (operation 1)" {
+		t.Fatalf("unexpected health from connect probe: %+v", health)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("first Health repeated the connect probe query: %d requests", got)
+	}
+
+	if _, err := p.Health(context.Background()); err != nil {
+		t.Fatalf("second Health: %v", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("second Health did not query the server again: %d requests", got)
+	}
+}
+
+func TestHealthIgnoresStaleConnectProbe(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(operatorHandler(&hits))
+	defer srv.Close()
+
+	cfg := config.C2Config{Host: "127.0.0.1", APIPort: port(t, srv), HasuraSecret: "s", SSL: false}
+	p := NewMythicProvider("mythic", cfg)
+	if err := p.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	p.connectProbe.Timestamp = time.Now().Add(-connectProbeFreshness - time.Millisecond)
+
+	if _, err := p.Health(context.Background()); err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("stale connect probe was reused: %d requests, want 2", got)
+	}
+}
+
 func TestStartListenerSendsNameAsVariable(t *testing.T) {
 	const name = `a\"}) { id } x: __typename #`
 
