@@ -3,6 +3,8 @@
 package sliver
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +27,15 @@ func rootInUse(root string) (bool, error) {
 		}
 		env, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			// Linux can hide another account's environment while still exposing
+			// enough process metadata to identify a daemon. Treat that as
+			// indeterminate rather than clearance to delete a shared root.
+			if processIsSliverServer(entry.Name()) {
+				return false, fmt.Errorf("cannot inspect environment of live sliver-server process %s", entry.Name())
+			}
 			continue
 		}
 		rootSet := false
@@ -34,7 +45,7 @@ func rootInUse(root string) (bool, error) {
 				continue
 			}
 			rootSet = true
-			if value != "" && samePath(value, root) {
+			if value != "" && samePathOrDescendant(value, root) {
 				return true, nil
 			}
 		}

@@ -5,15 +5,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/sliver"
 )
 
 // sliverProvider resolves the same instance name across all lifecycle verbs.
-// The default instance uses [sliver].root_dir directly; custom instances are
-// isolated beneath it inside pkg/sliver.
+// The default instance uses [sliver].root_dir directly; custom instances use
+// disjoint suffixed sibling roots derived inside pkg/sliver.
 func sliverProvider(nameFlag string) (*sliver.Provider, error) {
 	if rootConfig == nil {
 		return nil, fmt.Errorf("config not loaded")
@@ -90,31 +89,28 @@ func destroySliver(p *sliver.Provider, force bool, reader *bufio.Reader) error {
 // still advertises it through SLIVER_ROOT_DIR. If that cannot be proven, the
 // files are left in place and the operator is told why.
 func purgeSliverData(p *sliver.Provider, reader *bufio.Reader) error {
-	dataDir, err := filepath.Abs(p.RootDir())
+	// RootInUse validates and canonicalizes the root before any path is used
+	// for data checks or deletion. This keeps symlink resolution consistent even
+	// when purgeSliverData is exercised outside the normal destroy flow.
+	inUse, err := p.RootInUse()
 	if err != nil {
-		return fmt.Errorf("resolve Sliver data directory %q: %w", p.RootDir(), err)
+		fmt.Printf("Data directory not purged: cannot verify no process uses %q (%v).\n", p.RootDir(), err)
+		return nil
 	}
-	if resolved, err := filepath.EvalSymlinks(dataDir); err == nil {
-		dataDir = resolved
+	if inUse {
+		fmt.Printf("Data directory not purged: a live process still uses %q.\n", p.RootDir())
+		return nil
 	}
+
+	dataDir := p.RootDir()
 	if dataDir == "" {
 		return fmt.Errorf("refusing to purge empty Sliver data directory")
 	}
-
 	hasData, err := p.RootHasData()
 	if err != nil {
 		return fmt.Errorf("check Sliver data directory %q: %w", dataDir, err)
 	}
 	if !hasData {
-		return nil
-	}
-	inUse, err := p.RootInUse()
-	if err != nil {
-		fmt.Printf("Data directory not purged: cannot verify no process uses %q (%v).\n", dataDir, err)
-		return nil
-	}
-	if inUse {
-		fmt.Printf("Data directory not purged: a live process still uses %q.\n", dataDir)
 		return nil
 	}
 

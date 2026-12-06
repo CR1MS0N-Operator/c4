@@ -19,7 +19,6 @@ import (
 const (
 	// DefaultName is the Sliver instance managed by the [sliver] config section.
 	DefaultName = "sliver"
-	defaultPort = 31337
 )
 
 // Provider manages a local sliver-server daemon through c4's tracked process
@@ -27,16 +26,19 @@ const (
 // supported daemon mode is the sliver-server binary and SLIVER_ROOT_DIR gives
 // each c4 instance an isolated application root.
 type Provider struct {
-	name string
-	cfg  config.SliverConfig
+	name           string
+	cfg            config.SliverConfig
+	configuredRoot string
+	deriveLog      bool
 }
 
 // InstanceConfig derives a config for one named instance. The default instance
-// uses root_dir directly; custom instances are isolated beneath it so --name
-// cannot select another operator's existing Sliver root.
+// uses root_dir directly. Custom instances use a disjoint sibling directory
+// formed by suffixing the instance name, so purging the default instance can
+// never recursively remove a named instance.
 func InstanceConfig(base config.SliverConfig, name string) config.SliverConfig {
 	if name != "" && name != DefaultName {
-		base.RootDir = filepath.Join(base.RootDir, name)
+		base.RootDir = strings.TrimRight(base.RootDir, string(filepath.Separator)) + "-" + name
 		base.LogPath = ""
 	}
 	return base
@@ -62,10 +64,11 @@ func NewProvider(name string, cfg config.SliverConfig) *Provider {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30
 	}
-	if cfg.LogPath == "" && cfg.RootDir != "" {
+	deriveLog := cfg.LogPath == ""
+	if deriveLog && cfg.RootDir != "" {
 		cfg.LogPath = filepath.Join(cfg.RootDir, name+".log")
 	}
-	return &Provider{name: name, cfg: cfg}
+	return &Provider{name: name, cfg: cfg, configuredRoot: cfg.RootDir, deriveLog: deriveLog}
 }
 
 func (p *Provider) Type() provider.Type { return provider.TypeSliver }
@@ -203,7 +206,7 @@ func (p *Provider) GeneratePayload(context.Context, map[string]any) (*provider.P
 // process group. It intentionally does not claim unrelated sliver-server
 // processes as managed.
 func (p *Provider) TrackedState() (int, string, error) {
-	if err := ValidateInstanceName(p.name); err != nil {
+	if err := p.validateDaemonConfig(); err != nil {
 		return 0, "", err
 	}
 	return p.supervisor().TrackedGroup()
@@ -211,6 +214,9 @@ func (p *Provider) TrackedState() (int, string, error) {
 
 // RootHasData reports whether the instance root contains anything to purge.
 func (p *Provider) RootHasData() (bool, error) {
+	if err := p.validateDaemonConfig(); err != nil {
+		return false, err
+	}
 	entries, err := os.ReadDir(p.cfg.RootDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -288,6 +294,27 @@ func (p *Provider) validateDaemonConfig() error {
 	if !filepath.IsAbs(p.cfg.RootDir) {
 		return fmt.Errorf("sliver.root_dir %q must be an absolute path (use ~/ for the user's home)", p.cfg.RootDir)
 	}
+	configuredRoot := p.configuredRoot
+	if configuredRoot == "" {
+		configuredRoot = p.cfg.RootDir
+	}
+	resolvedRoot, err := resolveFilesystemPath(configuredRoot)
+	if err != nil {
+		return fmt.Errorf("resolve sliver.root_dir %q: %w", configuredRoot, err)
+	}
+	if p.name != DefaultName {
+		parent, err := resolveFilesystemPath(parentPath(configuredRoot))
+		if err != nil {
+			return fmt.Errorf("resolve parent of named Sliver root %q: %w", configuredRoot, err)
+		}
+		if expected := filepath.Join(parent, filepath.Base(configuredRoot)); resolvedRoot != expected {
+			return fmt.Errorf("named Sliver root %q resolves outside its expected instance directory %q", configuredRoot, expected)
+		}
+	}
+	p.cfg.RootDir = resolvedRoot
+	if p.deriveLog {
+		p.cfg.LogPath = filepath.Join(p.cfg.RootDir, p.name+".log")
+	}
 	if unsafeRootDir(p.cfg.RootDir) {
 		return fmt.Errorf("sliver.root_dir %q is too broad to manage safely; choose an instance-specific subdirectory", p.cfg.RootDir)
 	}
@@ -336,19 +363,86 @@ func unsafeRootDir(path string) bool {
 	return false
 }
 
+// parentPath returns the lexical parent without cleaning away a ".." element.
+// Cleaning first is not equivalent on a path such as link/../x when link is a
+// symlink: the filesystem follows link before interpreting the parent traversal.
+func parentPath(path string) string {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	dir, _ := filepath.Split(trimmed)
+	dir = strings.TrimRight(dir, string(filepath.Separator))
+	if dir != "" {
+		return dir
+	}
+	if strings.HasPrefix(trimmed, string(filepath.Separator)) {
+		return string(filepath.Separator)
+	}
+	return "."
+}
+
+// resolveFilesystemPath resolves symlinks in the same order as the kernel,
+// including path components that do not exist yet. Evaluating the whole path
+// first and falling back to lexical cleaning would mishandle a symlink followed
+// by ".." (filepath.Clean collapses those elements before the filesystem would).
+func resolveFilesystemPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return filepath.Abs(resolved)
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return filepath.Abs(path)
+	}
+	_, file := filepath.Split(trimmed)
+	if file == "" {
+		return "", fmt.Errorf("invalid path %q", path)
+	}
+	resolvedDir, err := resolveFilesystemPath(parentPath(trimmed))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedDir, file), nil
+}
+
 func samePath(a, b string) bool {
 	resolve := func(path string) string {
-		abs, err := filepath.Abs(path)
+		resolved, err := resolveFilesystemPath(path)
 		if err != nil {
-			abs = path
-		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil {
+			abs, absErr := filepath.Abs(path)
+			if absErr != nil {
+				return filepath.Clean(path)
+			}
 			return filepath.Clean(abs)
 		}
 		return filepath.Clean(resolved)
 	}
 	return resolve(a) == resolve(b)
+}
+
+// samePathOrDescendant reports whether candidate is root or inside it. Purge
+// protection must cover a daemon configured for a subdirectory as well as the
+// exact instance root because recursive deletion would remove either one.
+func samePathOrDescendant(candidate, root string) bool {
+	resolve := func(path string) string {
+		resolved, err := resolveFilesystemPath(path)
+		if err != nil {
+			return ""
+		}
+		return filepath.Clean(resolved)
+	}
+	candidate = resolve(candidate)
+	root = resolve(root)
+	if candidate == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 var _ provider.Provider = (*Provider)(nil)

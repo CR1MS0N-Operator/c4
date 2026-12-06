@@ -139,7 +139,7 @@ Use `c4 <command> --help` for subcommands and flags.
 | `c4 start mythic\|sliver [--name <instance>]` | Start the configured Mythic Compose project or Sliver daemon. |
 | `c4 stop mythic\|sliver [--name <instance>]` | Stop Mythic containers, keeping containers, volumes, and data; or terminate only the verified Sliver daemon process. |
 | `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For `sliver`, stop the verified daemon and offer a separately confirmed root purge. For an exec provider, run its configured teardown after confirmation. |
-| `c4 status [c2]` | Show Mythic, Sliver, and exec-provider status, or filter by exact name. `havoc` remains a placeholder row unless wrapped as an exec provider. |
+| `c4 status [c2] [--name <instance>]` | Show Mythic, Sliver, and exec-provider status, or filter by exact name. `--name` selects a named Sliver instance. `havoc` remains a placeholder row unless wrapped as an exec provider. |
 | `c4 listener list [c2]` | List Mythic C2 profiles. Only `mythic` is supported. |
 | `c4 listener start <name> [--c2 mythic]` | Start a Mythic C2 profile by name, creating it when absent. |
 | `c4 listener stop <id> [--c2 mythic]` | Stop a Mythic C2 profile by numeric ID. |
@@ -165,7 +165,7 @@ Use `c4 <command> --help` for subcommands and flags.
 - `deploy` and `start` launch `sliver-server daemon` detached with the configured listener flags, append output to the instance log, and record the process group with a random identity token.
 - `stop` terminates only that verified group and keeps all Sliver data. A second `deploy` while the verified group is running is refused.
 - `destroy` stops the daemon and then asks separately before deleting the instance root. The purge is skipped when any live process still advertises the root through `SLIVER_ROOT_DIR`; broad root locations are refused even when confirmed.
-- Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` isolates state in a subdirectory beneath it, so the flag cannot select an arbitrary pre-existing Sliver root.
+- Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` uses the disjoint sibling root formed by appending `-<instance>` to that path (for example, `sliver-redteam`), so purging one instance cannot recursively remove another.
 - On Linux process identity and root-use checks inspect `/proc`; on other platforms process verification fails closed when identity cannot be established. `status` TCP-probes only the direct mTLS listener mode and reports WireGuard/Tailscale instances from their managed process state.
 - C4 does not yet manage Sliver listeners, callbacks, payloads, generated implants, or operator accounts.
 

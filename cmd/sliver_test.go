@@ -59,7 +59,7 @@ func TestSliverProviderResolvesDefaultAndCustomInstances(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sliverProvider custom: %v", err)
 	}
-	wantRoot := filepath.Join(cfg.Sliver.RootDir, "redteam")
+	wantRoot := cfg.Sliver.RootDir + "-redteam"
 	if p.RootDir() != wantRoot {
 		t.Errorf("custom root = %q, want %q", p.RootDir(), wantRoot)
 	}
@@ -161,5 +161,103 @@ func TestDestroySliverLifecycleStopsDaemonAndPurges(t *testing.T) {
 	}
 	if _, err := os.Stat(p.RootDir()); !os.IsNotExist(err) {
 		t.Errorf("root still exists after confirmed purge: %v", err)
+	}
+}
+
+func TestDestroyDefaultSliverPreservesNamedInstanceData(t *testing.T) {
+	cfg := testSliverConfig(t)
+	withSliverRootConfig(t, cfg)
+	p, err := sliverProvider("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.RootDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.RootDir(), "default.cfg"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	namedRoot := cfg.Sliver.RootDir + "-redteam"
+	if err := os.MkdirAll(namedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	namedMarker := filepath.Join(namedRoot, "operator.cfg")
+	if err := os.WriteFile(namedMarker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := destroySliver(p, true, bufio.NewReader(strings.NewReader("y\n"))); err != nil {
+		t.Fatalf("destroySliver: %v", err)
+	}
+	if _, err := os.Stat(p.RootDir()); !os.IsNotExist(err) {
+		t.Fatalf("default root still exists after confirmed purge: %v", err)
+	}
+	if _, err := os.Stat(namedMarker); err != nil {
+		t.Fatalf("named instance data was removed by the default purge: %v", err)
+	}
+}
+
+func TestStatusHasSliverInstanceNameFlag(t *testing.T) {
+	if statusCmd.Flags().Lookup("name") == nil {
+		t.Fatal("status command has no --name flag for named Sliver instances")
+	}
+}
+
+func TestPurgeSliverDataUsesFilesystemSymlinkResolution(t *testing.T) {
+	base := t.TempDir()
+	data := filepath.Join(base, "data")
+	install := filepath.Join(data, "install")
+	usedRoot := filepath.Join(data, "sliver")
+	srv := filepath.Join(base, "srv")
+	wrongRoot := filepath.Join(srv, "sliver")
+	for _, dir := range []string{install, usedRoot, wrongRoot} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(install, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(usedRoot, "used.marker"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrongMarker := filepath.Join(wrongRoot, "wrong.marker")
+	if err := os.WriteFile(wrongMarker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testSliverConfig(t)
+	cfg.Sliver.RootDir = srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	cfg.Sliver.LogPath = ""
+	p := sliver.NewProvider(sliver.DefaultName, cfg.Sliver)
+	if err := purgeSliverData(p, bufio.NewReader(strings.NewReader("y\n"))); err != nil {
+		t.Fatalf("purgeSliverData: %v", err)
+	}
+	if _, err := os.Stat(usedRoot); !os.IsNotExist(err) {
+		t.Fatalf("root used through symlink/.. was not purged: %v", err)
+	}
+	if _, err := os.Stat(wrongMarker); err != nil {
+		t.Fatalf("lexically cleaned sibling was purged instead: %v", err)
+	}
+}
+
+func TestDisplaySliverStatusUsesNamedInstanceProcessRecord(t *testing.T) {
+	cfg := testSliverConfig(t)
+	cfg.Sliver.EnableWG = true
+	writeFakeSliverBinary(t, cfg.Sliver.BinaryPath)
+	withSliverRootConfig(t, cfg)
+	p, err := sliverProvider("redteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("deploy named instance: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Stop(context.Background()) })
+
+	out := captureStdout(t, func() { displaySliverStatus("redteam") })
+	text := string(out)
+	if !strings.Contains(text, "redteam") || !strings.Contains(text, "Running") {
+		t.Fatalf("named status output = %q", text)
 	}
 }

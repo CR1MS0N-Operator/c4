@@ -61,14 +61,14 @@ func TestInstanceConfigIsolatesNamedInstances(t *testing.T) {
 		t.Errorf("default instance config changed: %+v", got)
 	}
 	got := InstanceConfig(base, "redteam")
-	if got.RootDir != filepath.Join(base.RootDir, "redteam") {
+	if got.RootDir != base.RootDir+"-redteam" {
 		t.Errorf("custom root = %q", got.RootDir)
 	}
 	if got.LogPath != "" {
 		t.Errorf("custom instance inherited default log path %q", got.LogPath)
 	}
 	p := NewProvider("redteam", got)
-	wantLog := filepath.Join(base.RootDir, "redteam", "redteam.log")
+	wantLog := filepath.Join(base.RootDir+"-redteam", "redteam.log")
 	if p.LogPath() != wantLog {
 		t.Errorf("custom log = %q, want %q", p.LogPath(), wantLog)
 	}
@@ -277,5 +277,99 @@ func TestRootHasData(t *testing.T) {
 	}
 	if !has {
 		t.Fatal("populated root not reported as data")
+	}
+}
+
+func TestResolveFilesystemPathFollowsSymlinkBeforeDotDot(t *testing.T) {
+	base := t.TempDir()
+	data := filepath.Join(base, "data")
+	install := filepath.Join(data, "install")
+	if err := os.MkdirAll(install, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := filepath.Join(base, "srv")
+	if err := os.MkdirAll(srv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(install, filepath.Join(srv, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	rawPath := srv + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "sliver"
+	got, err := resolveFilesystemPath(rawPath)
+	if err != nil {
+		t.Fatalf("resolveFilesystemPath: %v", err)
+	}
+	want := filepath.Join(data, "sliver")
+	if got != want {
+		t.Fatalf("resolved path = %q, want %q", got, want)
+	}
+	if filepath.Clean(rawPath) == want {
+		t.Fatal("test no longer distinguishes filesystem resolution from lexical cleaning")
+	}
+}
+
+func TestNamedInstanceRejectsSymlinkOutsideExpectedRoot(t *testing.T) {
+	base := t.TempDir()
+	cfg := testConfig(t)
+	cfg.RootDir = filepath.Join(base, "sliver")
+	inst := InstanceConfig(cfg, "redteam")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, inst.RootDir); err != nil {
+		t.Fatal(err)
+	}
+
+	err := NewProvider("redteam", inst).Connect(context.Background())
+	if err == nil {
+		t.Fatal("Connect accepted a named root symlink outside its expected directory")
+	}
+	if !strings.Contains(err.Error(), "outside its expected instance directory") {
+		t.Fatalf("Connect error = %v", err)
+	}
+}
+
+func TestNamedInstanceRejectsRootReplacedBySymlinkAfterValidation(t *testing.T) {
+	base := t.TempDir()
+	cfg := testConfig(t)
+	cfg.RootDir = filepath.Join(base, "sliver")
+	inst := InstanceConfig(cfg, "redteam")
+	if err := os.MkdirAll(inst.RootDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := NewProvider("redteam", inst)
+	if err := p.Connect(context.Background()); err != nil {
+		t.Fatalf("initial Connect: %v", err)
+	}
+
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(inst.RootDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, inst.RootDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Connect(context.Background()); err == nil {
+		t.Fatal("Connect accepted a named root replaced by an outside symlink")
+	} else if !strings.Contains(err.Error(), "outside its expected instance directory") {
+		t.Fatalf("Connect error = %v", err)
+	}
+}
+
+func TestSamePathOrDescendant(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sliver")
+	if !samePathOrDescendant(root, root) {
+		t.Error("same root did not match")
+	}
+	if !samePathOrDescendant(filepath.Join(root, "child"), root) {
+		t.Error("child root did not match")
+	}
+	if samePathOrDescendant(root+"-other", root) {
+		t.Error("sibling root matched")
 	}
 }
