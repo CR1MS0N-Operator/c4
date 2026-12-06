@@ -7,8 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/CR1MS0N-Operator/c4/pkg/sliver"
 	"github.com/spf13/cobra"
 )
@@ -88,7 +90,9 @@ var statusCmd = &cobra.Command{
 
 		checks := make([]func() healthStatus, 0)
 		if !forceExec && (targetC2 == "" || targetC2 == "mythic") {
-			checks = append(checks, collectMythicStatus)
+			checks = append(checks, func() healthStatus {
+				return collectMythicStatus(mythicProject(nameFlag, "mythic"), nameFlag != "")
+			})
 		}
 
 		// Adaptix
@@ -116,6 +120,7 @@ var statusCmd = &cobra.Command{
 			if !forceExec && (ep.Name() == "mythic" || ep.Name() == "adaptix" || ep.Name() == sliver.DefaultName) {
 				continue
 			}
+			ep := ep
 			checks = append(checks, func() healthStatus { return collectExecStatus(ep) })
 		}
 
@@ -131,38 +136,134 @@ var statusCmd = &cobra.Command{
 	},
 }
 
-func collectMythicStatus() healthStatus {
-	cfg := rootConfig.Mythic
-	p := mythic.NewMythicProvider("mythic", cfg)
+type mythicStatusProbe interface {
+	Status(ctx context.Context) (*mythic.LifecycleStatus, error)
+	Connect(ctx context.Context) error
+	Health(ctx context.Context) (*provider.HealthCheckResult, error)
+	Disconnect(ctx context.Context) error
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+func collectMythicStatus(name string, explicitName bool) healthStatus {
+	cfg := rootConfig.Mythic
+	p, err := configuredMythicProvider(name)
+	if err != nil {
+		return healthStatus{name: name, c2Type: "Mythic", status: "Error", message: err.Error()}
+	}
 
 	host := fmt.Sprintf("%s:%d", cfg.Host, cfg.APIPort)
 	version := cfg.Version
 	if version == "" {
 		version = "latest"
 	}
+	status, message := assessMythicStatus(cfg, explicitName, p, 15*time.Second, 15*time.Second)
+	return healthStatus{name: name, c2Type: "Mythic", status: status, host: host, version: version, message: message}
+}
 
+// assessMythicStatus combines two independent probes: Docker Compose describes
+// the selected local project, while GraphQL describes only the configured
+// endpoint. The endpoint probe gets its own timeout so a slow or unavailable
+// Docker daemon cannot consume its budget, and endpoint health never proves
+// that an explicitly named Compose project exists.
+func assessMythicStatus(cfg config.C2Config, explicitName bool, p mythicStatusProbe, lifecycleTimeout, apiTimeout time.Duration) (status, message string) {
+	lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), lifecycleTimeout)
+	lifecycle, lifecycleErr := p.Status(lifecycleCtx)
+	lifecycleCancel()
+
+	composeNote := ""
+	if lifecycleErr != nil {
+		composeNote = fmt.Sprintf("compose status unknown: %s", lifecycleErr.Error())
+	} else {
+		if state, note, terminal := mythicLifecyclePresentation(lifecycle); terminal {
+			return state, note
+		}
+		composeNote = mythicComposeNote(lifecycle)
+	}
+
+	apiNote := "hasura_secret not configured"
+	apiHealthy := false
+	apiUnreachable := false
+	apiError := false
+	apiUnhealthy := false
+	if cfg.HasuraSecret != "" {
+		apiCtx, apiCancel := context.WithTimeout(context.Background(), apiTimeout)
+		defer apiCancel()
+		if err := p.Connect(apiCtx); err != nil {
+			apiUnreachable = true
+			apiNote = err.Error()
+		} else {
+			defer p.Disconnect(context.Background())
+			health, err := p.Health(apiCtx)
+			if err != nil {
+				apiError = true
+				apiNote = err.Error()
+			} else {
+				apiHealthy = health.Healthy
+				apiUnhealthy = !health.Healthy
+				apiNote = health.Message
+			}
+		}
+	}
+	message = composeNote + "; endpoint: " + apiNote
+
+	if lifecycleErr != nil {
+		switch {
+		case apiHealthy && !explicitName:
+			return "Running", message
+		case apiUnreachable:
+			return "Unreachable", message
+		case apiError:
+			return "Error", message
+		case apiUnhealthy:
+			return "Unhealthy", message
+		default:
+			return "Unknown", message
+		}
+	}
+
+	if explicitName && lifecycle.State == mythic.LifecycleNotDeployed {
+		return "Not deployed", message
+	}
 	if cfg.HasuraSecret == "" {
-		return healthStatus{name: "mythic", c2Type: "Mythic", status: "No secret", host: host, version: version, message: "hasura_secret not configured"}
+		if lifecycle.State == mythic.LifecycleNotDeployed {
+			return "Not deployed", message
+		}
+		return "Running", message
 	}
+	if apiUnreachable {
+		return "Unreachable", message
+	}
+	if apiError {
+		return "Error", message
+	}
+	if apiHealthy {
+		return "Running", message
+	}
+	return "Unhealthy", message
+}
 
-	if err := p.Connect(ctx); err != nil {
-		return healthStatus{name: "mythic", c2Type: "Mythic", status: "Unreachable", host: host, version: version, message: err.Error()}
+// mythicLifecyclePresentation maps a compose lifecycle state onto the status
+// row. Stopped and degraded states are terminal because API health cannot
+// make a partially stopped deployment healthy; running and absent states fall
+// through to the GraphQL health check.
+func mythicLifecyclePresentation(lifecycle *mythic.LifecycleStatus) (state, message string, terminal bool) {
+	switch lifecycle.State {
+	case mythic.LifecycleStopped:
+		message := fmt.Sprintf("0/%d containers running", lifecycle.Containers)
+		if lifecycle.Containers == 0 {
+			message = fmt.Sprintf("no containers; %d compose volumes remain", lifecycle.Volumes)
+		}
+		return "Stopped", message, true
+	case mythic.LifecycleDegraded:
+		return "Degraded", fmt.Sprintf("%d/%d containers running", lifecycle.Running, lifecycle.Containers), true
 	}
-	defer p.Disconnect(context.Background())
+	return "", "", false
+}
 
-	health, err := p.Health(ctx)
-	if err != nil {
-		return healthStatus{name: "mythic", c2Type: "Mythic", status: "Error", host: host, version: version, message: err.Error()}
+func mythicComposeNote(lifecycle *mythic.LifecycleStatus) string {
+	if lifecycle.State == mythic.LifecycleNotDeployed {
+		return "no local Compose project"
 	}
-
-	status := "Unhealthy"
-	if health.Healthy {
-		status = "Running"
-	}
-	return healthStatus{name: "mythic", c2Type: "Mythic", status: status, host: host, version: version, message: health.Message}
+	return fmt.Sprintf("%d/%d containers running", lifecycle.Running, lifecycle.Containers)
 }
 
 func collectSliverStatus(nameFlag string) healthStatus {

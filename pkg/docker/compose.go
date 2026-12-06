@@ -250,22 +250,46 @@ func (m *ComposeManager) Stop(ctx context.Context, name, composeFile string) err
 	return err
 }
 
+func projectContainerArgs(name string, runningOnly bool) []string {
+	args := []string{"-p", name, "ps", "-a"}
+	if runningOnly {
+		args = append(args, "--status", "running")
+	}
+	return append(args, "-q")
+}
+
 // ProjectContainers lists the container IDs belonging to the named compose
-// project. A project that does not exist yields an empty list — docker
-// compose exits zero either way, so callers must treat empty as "nothing
-// there" rather than inferring success.
+// project, running and stopped alike. A project that does not exist yields an
+// empty list — docker compose exits zero either way, so callers must treat
+// empty as "nothing there" rather than inferring success.
 func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]string, error) {
-	out, err := m.run(ctx, "-p", name, "ps", "-a", "-q")
+	out, err := m.runStdout(ctx, projectContainerArgs(name, false)...)
 	if err != nil {
 		return nil, err
 	}
+	return parseContainerIDs(out), nil
+}
+
+// ProjectRunningContainers lists only the running container IDs belonging to
+// the named compose project. Comparing it with ProjectContainers distinguishes
+// stopped, partially running and fully running projects without inspecting
+// every container.
+func (m *ComposeManager) ProjectRunningContainers(ctx context.Context, name string) ([]string, error) {
+	out, err := m.runStdout(ctx, projectContainerArgs(name, true)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseContainerIDs(out), nil
+}
+
+func parseContainerIDs(out string) []string {
 	var ids []string
 	for _, line := range strings.Split(out, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			ids = append(ids, line)
 		}
 	}
-	return ids, nil
+	return ids
 }
 
 // ContainerState is the lifecycle state docker reports for one container in

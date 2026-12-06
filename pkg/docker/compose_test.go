@@ -341,6 +341,30 @@ func TestParseExternalVolumeFilesAliases(t *testing.T) {
 	}
 }
 
+func TestParseContainerIDs(t *testing.T) {
+	got := parseContainerIDs(" abc123\n\ndef456 \r\n")
+	want := []string{"abc123", "def456"}
+	if len(got) != len(want) {
+		t.Fatalf("parseContainerIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("parseContainerIDs = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestProjectContainerArgsRunningFilter(t *testing.T) {
+	all := strings.Join(projectContainerArgs("mythic", false), " ")
+	if all != "-p mythic ps -a -q" {
+		t.Fatalf("all-container args = %q", all)
+	}
+	running := strings.Join(projectContainerArgs("mythic", true), " ")
+	if running != "-p mythic ps -a --status running -q" {
+		t.Fatalf("running-container args = %q", running)
+	}
+}
+
 func TestProjectArgsIncludeProfilesBeforeProject(t *testing.T) {
 	m := NewComposeManagerWithProfiles("", "", []string{"runtime"})
 	got := strings.Join(m.projectArgs("redteam", "/checkout"), " ")

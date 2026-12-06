@@ -3,15 +3,16 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
+	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
 	"github.com/spf13/cobra"
 )
 
@@ -75,9 +76,9 @@ func (f *fakeCompose) RemoveRetiredVolumes(_ context.Context, _, _ string) ([]st
 	}
 	remove := filter(present)
 	f.removedVolumes = append(f.removedVolumes, remove...)
-	if f.volumesAfterDown != nil {
+	drop := func(volumes []string) []string {
 		var kept []string
-		for _, v := range f.volumesAfterDown {
+		for _, v := range volumes {
 			drop := false
 			for _, r := range remove {
 				if v == r {
@@ -88,8 +89,10 @@ func (f *fakeCompose) RemoveRetiredVolumes(_ context.Context, _, _ string) ([]st
 				kept = append(kept, v)
 			}
 		}
-		f.volumesAfterDown = kept
+		return kept
 	}
+	f.volumes = drop(f.volumes)
+	f.volumesAfterDown = drop(f.volumesAfterDown)
 	after := f.volumes
 	if f.downCalled && f.volumesAfterDown != nil {
 		after = f.volumesAfterDown
@@ -106,6 +109,37 @@ func (f *fakeCompose) MountsInUse(_ context.Context, _ string) (bool, error) {
 		return f.mountSeq[i], nil
 	}
 	return f.mountsInUse, nil
+}
+
+func (f *fakeCompose) Status(_ context.Context) (*mythic.LifecycleStatus, error) {
+	containers := len(f.containers)
+	state := mythic.LifecycleRunning
+	if containers == 0 {
+		state = mythic.LifecycleStopped
+		if len(f.volumes) == 0 {
+			state = mythic.LifecycleNotDeployed
+		}
+	}
+	return &mythic.LifecycleStatus{
+		State:      state,
+		Containers: containers,
+		Running:    containers,
+		Volumes:    len(f.volumes),
+	}, nil
+}
+
+func (f *fakeCompose) Destroy(ctx context.Context) error {
+	if err := f.Down(ctx, "mythic", "/nonexistent", true); err != nil {
+		return err
+	}
+	remaining, err := f.RemoveRetiredVolumes(ctx, "mythic", "/nonexistent")
+	if err != nil {
+		return err
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("volumes still present: %s", strings.Join(remaining, ", "))
+	}
+	return nil
 }
 
 func writeDataFile(t *testing.T, dir string) {
@@ -129,7 +163,7 @@ func TestDestroyMythicPipedAnswers(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if !cc.downCalled || !cc.downVolumes {
@@ -146,7 +180,7 @@ func TestDestroyMythicPurgeDeclined(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); err != nil {
@@ -162,7 +196,7 @@ func TestDestroyMythicUnterminatedYes(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
@@ -180,7 +214,7 @@ func TestDestroyMythicNonexistentProject(t *testing.T) {
 
 	cc := &fakeCompose{containers: nil}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "typo-name", true, reader)
+	err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "typo-name", true, reader)
 	if err == nil {
 		t.Fatal("expected error for nonexistent project, got nil")
 	}
@@ -201,7 +235,7 @@ func TestDestroyMythicPurgeSkippedWhenMounted(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}, mountsInUse: true}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(dataDir); err != nil {
@@ -230,7 +264,7 @@ func TestDestroyMythicLeftoverVolumes(t *testing.T) {
 	// survive because leftover volumes alone never prove it belongs to this
 	// project.
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if !cc.downCalled || !cc.downVolumes {
@@ -250,7 +284,7 @@ func TestPurgeRechecksMountsAfterConfirmation(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}, mountSeq: []bool{false, true}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if cc.mountCalls < 2 {
@@ -291,7 +325,7 @@ func TestDestroyMythicRemovesRetiredVolumes(t *testing.T) {
 		volumesAfterDown: []string{"mythic_postgres"},
 	}
 	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if len(cc.removedVolumes) != 1 || cc.removedVolumes[0] != "mythic_postgres" {
@@ -309,7 +343,7 @@ func TestPurgeSkippedForBlankDataDir(t *testing.T) {
 
 	cc := &fakeCompose{containers: []string{"abc123"}}
 	reader := bufio.NewReader(strings.NewReader("y\ny\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return "", nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return "", nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(wd, "mythic.db")); err != nil {
@@ -381,7 +415,7 @@ func TestDestroyMythicPreservesExternalVolumes(t *testing.T) {
 		externalVolumes:  map[string]bool{"mythic_postgres": true},
 	}
 	reader := bufio.NewReader(strings.NewReader("y\nn\n"))
-	if err := destroyMythic(cc, "/nonexistent", func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, func() (string, error) { return dataDir, nil }, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 	if len(cc.removedVolumes) != 0 {
@@ -401,7 +435,7 @@ func TestDestroyResolvesDataDirOnlyAfterTeardown(t *testing.T) {
 		return "", os.ErrPermission
 	}
 	reader := bufio.NewReader(strings.NewReader("y\n"))
-	if err := destroyMythic(cc, "/nonexistent", resolver, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, resolver, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic must not fail on data path resolution: %v", err)
 	}
 	if !cc.downCalled {
@@ -422,7 +456,7 @@ func TestDestroySkipsResolutionWhenNoContainers(t *testing.T) {
 		return "", nil
 	}
 	reader := bufio.NewReader(strings.NewReader("y\n"))
-	if err := destroyMythic(cc, "/nonexistent", resolver, "mythic", false, reader); err != nil {
+	if err := destroyMythic(cc, cc, resolver, "mythic", false, reader); err != nil {
 		t.Fatalf("destroyMythic: %v", err)
 	}
 }
@@ -531,65 +565,5 @@ func TestExecDispatchMatchesSlashNamesExactly(t *testing.T) {
 	}
 	if _, err := os.Stat(workerMarker); !os.IsNotExist(err) {
 		t.Fatalf("similarly named worker was selected instead: stat err %v", err)
-	}
-}
-
-type blockingInventoryCompose struct {
-	fakeCompose
-	started chan string
-	release chan struct{}
-}
-
-func (f *blockingInventoryCompose) ProjectContainers(_ context.Context, _ string) ([]string, error) {
-	f.started <- "containers"
-	<-f.release
-	return f.containers, nil
-}
-
-func (f *blockingInventoryCompose) ProjectVolumes(_ context.Context, _ string) ([]string, error) {
-	f.started <- "volumes"
-	<-f.release
-	return f.volumes, nil
-}
-
-func TestDestroyInventoryChecksRunConcurrently(t *testing.T) {
-	cc := &blockingInventoryCompose{
-		fakeCompose: fakeCompose{containers: []string{"abc123"}},
-		started:     make(chan string, 2),
-		release:     make(chan struct{}),
-	}
-	released := false
-	defer func() {
-		if !released {
-			close(cc.release)
-		}
-	}()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- destroyMythic(cc, "/nonexistent", func() (string, error) { return "", nil }, "mythic", true, bufio.NewReader(strings.NewReader("")))
-	}()
-
-	seen := map[string]bool{}
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	for len(seen) < 2 {
-		select {
-		case name := <-cc.started:
-			seen[name] = true
-		case <-timer.C:
-			t.Fatalf("inventory checks did not start concurrently; saw %v", seen)
-		}
-	}
-	close(cc.release)
-	released = true
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("destroyMythic: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("destroyMythic did not finish")
 	}
 }

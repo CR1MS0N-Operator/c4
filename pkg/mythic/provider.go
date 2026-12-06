@@ -7,12 +7,10 @@ import (
 	"net"
 	"os"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
-	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/CR1MS0N-Operator/c4/pkg/graphql"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 )
@@ -22,19 +20,13 @@ type MythicProvider struct {
 	name         string
 	cfg          config.C2Config
 	client       *graphql.Client
-	docker       *docker.ComposeManager
+	compose      composeBackend
 	connectProbe atomic.Pointer[provider.HealthCheckResult]
 }
 
 // NewMythicProvider creates a new Mythic provider instance.
 func NewMythicProvider(name string, cfg config.C2Config) *MythicProvider {
 	return &MythicProvider{name: name, cfg: cfg}
-}
-
-// NewMythicProviderWithDocker creates a Mythic provider whose lifecycle
-// operations (Destroy) shell out to docker compose through the given socket.
-func NewMythicProviderWithDocker(name string, cfg config.C2Config, socket string) *MythicProvider {
-	return &MythicProvider{name: name, cfg: cfg, docker: docker.NewComposeManager(socket, "")}
 }
 
 // Type returns the provider type.
@@ -134,52 +126,6 @@ func (p *MythicProvider) tryConnect(ctx context.Context, endpoint string) (*grap
 func (p *MythicProvider) Disconnect(_ context.Context) error {
 	p.client = nil
 	p.connectProbe.Store(nil)
-	return nil
-}
-
-// Deploy deploys the Mythic instance via Docker Compose.
-func (p *MythicProvider) Deploy(_ context.Context) error {
-	return fmt.Errorf("not yet implemented")
-}
-
-// Destroy tears down the Mythic Compose project (containers, networks and
-// named volumes) for this provider's instance name.
-func (p *MythicProvider) Destroy(ctx context.Context) error {
-	if p.cfg.LocalPath == "" {
-		return fmt.Errorf("mythic.local_path not set in config")
-	}
-	dm := p.docker
-	if dm == nil {
-		dm = docker.NewComposeManager("", "")
-	}
-	// docker compose exits zero even when the project does not exist, so
-	// verify there is something to destroy instead of a silent no-op.
-	containers, err := dm.ProjectContainers(ctx, p.name)
-	if err != nil {
-		return fmt.Errorf("check mythic compose project %q: %w", p.name, err)
-	}
-	volumes, err := dm.ProjectVolumes(ctx, p.name)
-	if err != nil {
-		return fmt.Errorf("check mythic compose project %q volumes: %w", p.name, err)
-	}
-	if len(containers) == 0 && len(volumes) == 0 {
-		return fmt.Errorf("no compose project %q found (nothing was destroyed)", p.name)
-	}
-	if err := dm.Down(ctx, p.name, p.cfg.LocalPath, true); err != nil {
-		return fmt.Errorf("destroy mythic compose project %q: %w", p.name, err)
-	}
-	// down -v removes only volumes declared in the current compose file;
-	// retired volumes still carrying the project label are removed
-	// explicitly — except volumes the effective compose model declares
-	// external, which survive teardown by design — and anything left behind
-	// is a teardown failure, not a quiet success.
-	remaining, err := dm.RemoveRetiredVolumes(ctx, p.name, p.cfg.LocalPath)
-	if err != nil {
-		return fmt.Errorf("clean up leftover volumes of mythic compose project %q: %w", p.name, err)
-	}
-	if len(remaining) > 0 {
-		return fmt.Errorf("destroy mythic compose project %q: volumes still present after teardown: %s", p.name, strings.Join(remaining, ", "))
-	}
 	return nil
 }
 
