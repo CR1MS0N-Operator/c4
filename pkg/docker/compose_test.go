@@ -163,3 +163,76 @@ func TestRelativeMountTargetOverlap(t *testing.T) {
 		t.Error("sibling with shared prefix wrongly treated as overlapping")
 	}
 }
+
+func TestParseExternalVolumeFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := dir + "/" + name
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	base := write("compose.yaml", `services:
+  db:
+    image: x
+volumes:
+  managed:
+  converted:
+    external: true
+    name: proj_converted
+  implicit:
+    external: true
+`)
+	override := write("compose.override.yaml", `volumes:
+  flipped:
+    external: true
+  converted:
+    external: false
+`)
+	got, err := parseExternalVolumeFiles([]string{base, override})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["proj_converted"] == false {
+		// override flips converted back to managed: must not be external
+	}
+	if got["proj_converted"] {
+		t.Error("override returning converted to managed was not honored")
+	}
+	if !got["implicit"] {
+		t.Error("external volume without explicit name must use the key as docker name")
+	}
+	if !got["flipped"] {
+		t.Error("override-declared external volume missing")
+	}
+	if got["managed"] {
+		t.Error("managed volume must not be external")
+	}
+}
+
+func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
+	dir := t.TempDir()
+	p := dir + "/compose.yaml"
+	os.WriteFile(p, []byte(`volumes:
+  legacy:
+    external:
+      name: realvol
+`), 0o644)
+	got, err := parseExternalVolumeFiles([]string{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["realvol"] {
+		t.Errorf("object-form external name not resolved: %v", got)
+	}
+}
+
+// Regression for warnings in config output: externality resolution must not
+// depend on docker compose config validating the deployment (missing env
+// files, unset variables), because teardown happens long after deploy.
+func TestParseExternalVolumeFilesUnreadable(t *testing.T) {
+	if _, err := parseExternalVolumeFiles([]string{"/nonexistent/compose.yaml"}); err == nil {
+		t.Error("unreadable compose files must surface an error so removal is skipped")
+	}
+}

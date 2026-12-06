@@ -65,6 +65,21 @@ func (m *ComposeManager) run(ctx context.Context, args ...string) (string, error
 	return out.String(), nil
 }
 
+// runStdout shells out like run but keeps stderr out of stdout: compose
+// warnings (unset optional variables and the like) go to stderr, and output
+// meant for machine parsing must not have them interleaved.
+func (m *ComposeManager) runStdout(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose"}, args...)...)
+	cmd.Env = m.env()
+	var out, errout bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errout
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("docker compose %v failed: %w\n%s", args, err, errout.String())
+	}
+	return out.String(), nil
+}
+
 // runDocker shells out to the docker CLI itself (not the compose subcommand).
 func (m *ComposeManager) runDocker(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
@@ -302,17 +317,29 @@ type composeVolumeModel struct {
 // preserves external volumes across teardown by design, but a volume created
 // earlier as a managed one still carries the project label, so the label
 // alone must never mark one for deletion.
+//
+// docker compose config is the primary source because it applies override
+// merging and interpolation exactly like deploy did. Teardown must not depend
+// on the model validating, though: an env file deleted after deployment or an
+// unset variable fails config long after the project deployed fine, so a
+// failure falls back to parsing the compose files directly — for the volumes
+// section the specification's merge is last-key-wins, which is all externality
+// resolution needs.
 func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
 	args := append([]string{"-p", name}, fileArgs(composeFile)...)
 	args = append(args, "config")
-	out, err := m.run(ctx, args...)
-	if err != nil {
-		return nil, fmt.Errorf("resolve compose model for %q: %w", name, err)
+	out, err := m.runStdout(ctx, args...)
+	if err == nil {
+		var model composeVolumeModel
+		if err := yaml.Unmarshal([]byte(out), &model); err == nil {
+			return modelExternalNames(model), nil
+		}
 	}
-	var model composeVolumeModel
-	if err := yaml.Unmarshal([]byte(out), &model); err != nil {
-		return nil, fmt.Errorf("parse compose model for %q: %w", name, err)
-	}
+	return parseExternalVolumeFiles(ComposeFiles(composeFile))
+}
+
+// modelExternalNames reads the normalized docker compose config model.
+func modelExternalNames(model composeVolumeModel) map[string]bool {
 	external := map[string]bool{}
 	for key, v := range model.Volumes {
 		if !v.External {
@@ -323,6 +350,66 @@ func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile 
 			name = key
 		}
 		external[name] = true
+	}
+	return external
+}
+
+// parseExternalVolumeFiles reads the compose files in order and applies the
+// specification's merge for the volumes section: entries merge by key, and
+// where both declare the same key the later file's attributes win.
+func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
+	type attrs struct {
+		name     string
+		external bool
+	}
+	merged := map[string]attrs{}
+	readErr := false
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			readErr = true
+			continue
+		}
+		var parsed struct {
+			Volumes map[string]struct {
+				Name     string      `yaml:"name"`
+				External interface{} `yaml:"external"`
+			} `yaml:"volumes"`
+		}
+		if err := yaml.Unmarshal(data, &parsed); err != nil {
+			readErr = true
+			continue
+		}
+		for key, v := range parsed.Volumes {
+			a := merged[key]
+			if v.Name != "" {
+				a.name = v.Name
+			}
+			switch ext := v.External.(type) {
+			case bool:
+				a.external = ext
+			case map[string]interface{}:
+				a.external = true
+				if n, ok := ext["name"].(string); ok && n != "" {
+					a.name = n
+				}
+			}
+			merged[key] = a
+		}
+	}
+	external := map[string]bool{}
+	for key, a := range merged {
+		if !a.external {
+			continue
+		}
+		name := a.name
+		if name == "" {
+			name = key
+		}
+		external[name] = true
+	}
+	if len(external) == 0 && readErr {
+		return nil, fmt.Errorf("compose files unreadable or unparseable; externality unknown")
 	}
 	return external, nil
 }
