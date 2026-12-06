@@ -174,45 +174,6 @@ func (c *Config) expandPaths() error {
 	return nil
 }
 
-// Save writes the provided Config to the given path as TOML.
-func Save(path string, cfg *Config) error {
-	if cfg == nil {
-		return fmt.Errorf("config is nil")
-	}
-
-	v := viper.New()
-	v.SetConfigType("toml")
-	if err := v.MergeConfigMap(map[string]any{
-		"defaults": map[string]any{
-			"data_dir":  cfg.Defaults.DataDir,
-			"log_level": cfg.Defaults.LogLevel,
-		},
-		"mythic": map[string]any{
-			"host":          cfg.Mythic.Host,
-			"api_port":      cfg.Mythic.APIPort,
-			"server_port":   cfg.Mythic.ServerPort,
-			"hasura_secret": cfg.Mythic.HasuraSecret,
-			"ssl":           cfg.Mythic.SSL,
-			"local_path":    cfg.Mythic.LocalPath,
-			"data_dir":      cfg.Mythic.DataDir,
-			"version":       cfg.Mythic.Version,
-
-			"ca_file":              cfg.Mythic.CAFile,
-			"cert_fingerprint":     cfg.Mythic.CertFingerprint,
-			"insecure_skip_verify": cfg.Mythic.InsecureSkipVerify,
-			"server_port_fallback": cfg.Mythic.ServerPortFallback,
-		},
-		"docker": map[string]any{
-			"socket":      cfg.Docker.Socket,
-			"compose_dir": cfg.Docker.ComposeDir,
-		},
-	}); err != nil {
-		return fmt.Errorf("failed to merge config map: %w", err)
-	}
-
-	return write(v, path)
-}
-
 // Set updates a single key in the config file at path, keeping every other
 // key already in the file. The file is created if it does not exist.
 func Set(path, key string, value any) error {
