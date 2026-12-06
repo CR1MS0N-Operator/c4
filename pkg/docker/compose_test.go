@@ -256,3 +256,45 @@ func TestParseExternalVolumeFilesInterpolatesNames(t *testing.T) {
 		t.Errorf("interpolated external name not resolved: %v", got)
 	}
 }
+
+// Regression for compose-spec interpolation operators: ${VAR:-default} must
+// resolve when unset, and string-valued external flags must coerce after
+// expansion — both arise only in the raw-YAML fallback path.
+func TestInterpolateEnvOperators(t *testing.T) {
+	dir := t.TempDir()
+	env := dir + "/.env"
+	os.WriteFile(env, []byte("SET=fromenv\n"), 0o644)
+	cases := map[string]string{
+		"${UNSET:-def}":   "def",
+		"${UNSET-def}":    "def",
+		"${SET:-def}":     "fromenv",
+		"${SET:+alt}":     "alt",
+		"${UNSET+alt}":    "",
+		"pre_${SET}_post": "pre_fromenv_post",
+		"$SET":            "fromenv",
+		"${UNSET:?err}":   "",
+		"plain":           "plain",
+		"${PARTIAL:-a_b}": "a_b",
+	}
+	for in, want := range cases {
+		if got := interpolateEnv(in, env); got != want {
+			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseExternalVolumeFilesStringFlag(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/compose.yaml", []byte(`volumes:
+  arch:
+    external: ${USE_EXT:-true}
+    name: myarch
+`), 0o644)
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["myarch"] {
+		t.Errorf("string-valued external flag not honored: %v", got)
+	}
+}

@@ -327,7 +327,12 @@ type composeVolumeModel struct {
 // resolution needs.
 func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
 	args := append([]string{"-p", name}, fileArgs(composeFile)...)
-	args = append(args, "config")
+	// --no-env-resolution keeps config from loading service env files:
+	// those feed the container runtime environment, which teardown does
+	// not need, and a file deleted after deployment must not strand the
+	// volume model. Regular interpolation still applies, so external
+	// volume names resolve exactly as deploy wrote them.
+	args = append(args, "config", "--no-env-resolution")
 	out, err := m.runStdout(ctx, args...)
 	if err == nil {
 		var model composeVolumeModel
@@ -354,10 +359,12 @@ func modelExternalNames(model composeVolumeModel) map[string]bool {
 	return external
 }
 
-// interpolateEnv substitutes $VAR and ${VAR} in a volume name the way compose
-// interpolation does: the process environment overlaid on the project .env
-// file, shell environment winning. When the direct-parse fallback runs, the
-// deployment-time env file may be gone, but the .env interpolation source
+// interpolateEnv substitutes compose-style variable references in a volume
+// name: $VAR, ${VAR} and the specification's operator forms ${VAR:-default},
+// ${VAR-default}, ${VAR:+alt}, ${VAR+alt} and ${VAR:?error}, ${VAR?error}.
+// Sources mirror compose: the process environment overlaid on the project
+// .env file, shell environment winning. When the direct-parse fallback runs,
+// the deployment-time env file may be gone, but the .env interpolation source
 // and the operator's shell are exactly what deploy used, so resolved names
 // still match the volumes docker actually holds.
 func interpolateEnv(s, envFile string) string {
@@ -379,15 +386,89 @@ func interpolateEnv(s, envFile string) string {
 			fileEnv[strings.TrimSpace(k)] = v
 		}
 	}
-	return os.Expand(s, func(key string) string {
+	lookup := func(key string) (string, bool) {
 		if v, ok := os.LookupEnv(key); ok {
-			return v
+			return v, true
 		}
-		return fileEnv[key]
-	})
+		v, ok := fileEnv[key]
+		return v, ok
+	}
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '$' || i+1 >= len(s) {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		if s[i+1] == '{' {
+			end := strings.IndexByte(s[i+2:], '}')
+			if end < 0 {
+				out.WriteByte(s[i])
+				i++
+				continue
+			}
+			expr := s[i+2 : i+2+end]
+			out.WriteString(expandExpr(expr, lookup))
+			i += end + 3
+			continue
+		}
+		j := i + 1
+		for j < len(s) && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || s[j] >= '0' && s[j] <= '9') {
+			j++
+		}
+		if j == i+1 {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		v, _ := lookup(s[i+1 : j])
+		out.WriteString(v)
+		i = j
+	}
+	return out.String()
 }
 
-// parseExternalVolumeFiles reads the compose files in order and applies the
+// expandExpr evaluates one ${...} expression body per the compose
+// specification's interpolation operators.
+func expandExpr(expr string, lookup func(string) (string, bool)) string {
+	for _, op := range []string{":-", ":+", ":?", "-", "+", "?"} {
+		if idx := strings.Index(expr, op); idx > 0 {
+			name, arg := expr[:idx], expr[idx+len(op):]
+			v, ok := lookup(name)
+			switch op {
+			case ":-":
+				if !ok || v == "" {
+					return arg
+				}
+				return v
+			case "-":
+				if !ok {
+					return arg
+				}
+				return v
+			case ":+":
+				if ok && v != "" {
+					return arg
+				}
+				return ""
+			case "+":
+				if ok {
+					return arg
+				}
+				return ""
+			case ":?", "?":
+				// error forms: an unset variable cannot yield a docker
+				// volume name, so the expression resolves to empty either
+				// way; compose would abort, but teardown cannot.
+				return v
+			}
+		}
+	}
+	v, _ := lookup(expr)
+	return v
+}
+
+// parseExternalVolumeFiles reads the compose files in order// parseExternalVolumeFiles reads the compose files in order and applies the
 // specification's merge for the volumes section: entries merge by key, and
 // where both declare the same key the later file's attributes win.
 func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
@@ -397,6 +478,10 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 	}
 	merged := map[string]attrs{}
 	readErr := false
+	envFile := ""
+	if len(files) > 0 {
+		envFile = filepath.Join(filepath.Dir(files[0]), ".env")
+	}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -421,6 +506,10 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 			switch ext := v.External.(type) {
 			case bool:
 				a.external = ext
+			case string:
+				// An interpolated external flag decodes as a string in raw
+				// YAML; compose applies the same coercion after expansion.
+				a.external = strings.EqualFold(interpolateEnv(ext, envFile), "true")
 			case map[string]interface{}:
 				a.external = true
 				if n, ok := ext["name"].(string); ok && n != "" {
@@ -429,10 +518,6 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 			}
 			merged[key] = a
 		}
-	}
-	envFile := ""
-	if len(files) > 0 {
-		envFile = filepath.Join(filepath.Dir(files[0]), ".env")
 	}
 	external := map[string]bool{}
 	for key, a := range merged {
