@@ -1,7 +1,7 @@
 # c4 — Agent Rules
 
 ## Purpose
-C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to deploy, manage, and destroy Command & Control frameworks (Mythic, Sliver) via Docker Compose + Hasura GraphQL backend.
+C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage an existing Mythic Docker Compose deployment, query Mythic through its Hasura GraphQL backend, detect Sliver/Havoc/custom C2 installations, and wrap those non-Mythic tools in generic exec providers. Dedicated Sliver/Havoc providers are not implemented.
 
 Pairs with [[nightforge]] (measurement/mobilization) and [[veil]] (validation substrate).
 
@@ -25,9 +25,9 @@ Authority: decision #289 and `~/Documents/ai-lab-vault/AGENTS.md` § "Language p
 ## Stack
 - **Language:** Go 1.26+
 - **CLI:** Cobra
-- **Orchestration:** Docker Compose (rendered from Go templates in `resources/compose/`)
+- **Orchestration:** Docker Compose against the existing project configured by `mythic.local_path` (`resources/compose/` is not rendered by the CLI today)
 - **Backend:** Hasura GraphQL
-- **Providers:** Mythic, exec (generic)
+- **Providers:** Mythic (native), exec (generic wrapper for Sliver/Havoc/custom tools)
 - **Config:** TOML
 
 ## Agent Architecture
@@ -37,26 +37,30 @@ Authority: decision #289 and `~/Documents/ai-lab-vault/AGENTS.md` § "Language p
 
 ## Commands
 ```bash
-go build ./cmd/c4/
+go build -o c4 .
 go vet ./...
 go test ./...
 ./c4 detect              # scan host for installed C2 frameworks
-./c4 deploy <instance>   # render + docker compose up
-./c4 start <instance>
-./c4 stop <instance>
-./c4 destroy <instance>  # full teardown
+./c4 deploy <instance>   # Mythic compose up, or an exec provider's detached start command
+./c4 start mythic        # only Mythic is supported
+./c4 stop mythic         # only Mythic is supported; containers/data are kept
+./c4 destroy <instance>  # Mythic compose/volume teardown or exec-provider teardown
 ```
 
 ## Repository Layout
 ```
-cmd/            CLI entry points
+cmd/            CLI commands (Cobra)
 pkg/
-  provider/     provider abstraction (Mythic, exec)
-  lifecycle/    deploy/start/stop/destroy
-  compose/      Docker Compose rendering
-  graphql/      Hasura client
+  provider/     provider abstraction and shared types
+  mythic/       Mythic provider implementation
+  execprovider/ generic shell-command provider
+  docker/       Docker Compose CLI wrapper
+  graphql/      Hasura client and TLS handling
+  config/       TOML configuration loading/saving
+  detect/       framework detection
+  c4lib/        shared constants
 resources/
-  compose/      Go templates for Docker Compose projects
+  compose/      Compose template assets (not rendered by current CLI commands)
 main.go
 go.mod
 ```
@@ -64,8 +68,8 @@ go.mod
 ## Conventions
 - **Commits:** Conventional Commits, one logical change per commit
 - **Go style:** `gofmt`, `go vet ./...`, no new globals without justification
-- **Providers:** New C2 backends plug in via `pkg/provider/` — don't touch CLI
-- **Compose:** All C2 instances rendered from Go templates, never hand-edited
+- **Providers:** New native C2 backends implement `pkg/provider/` and need explicit CLI wiring; generic command-backed tools can use exec-provider YAML without code changes
+- **Compose:** Mythic lifecycle commands use the existing Compose project at `mythic.local_path`; `resources/compose/` templates are assets, not part of the current deploy path
 - **Tests:** Run `go test ./...` before every commit
 
 ## Guardrails

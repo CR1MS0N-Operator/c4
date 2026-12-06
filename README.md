@@ -8,7 +8,7 @@
 
 **One interface for C2 infrastructure in adversary-emulation environments.**
 
-C4 is a Go CLI for managing C2 infrastructure through Docker Compose and the Mythic GraphQL API. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
+C4 is a Go CLI for operating C2 infrastructure: native Mythic lifecycle and GraphQL API operations, plus operator-configured generic exec-provider wrappers for other frameworks such as Sliver, Havoc, or custom tooling. It brings configuration, instance status, and operator commands together without replacing the frameworks underneath.
 
 `Go` `Docker Compose` `GraphQL`
 
@@ -18,7 +18,7 @@ C4 is a Go CLI for managing C2 infrastructure through Docker Compose and the Myt
 
 ### 01 / Manage the infrastructure
 
-Start and stop an existing Mythic Compose installation. Check Mythic and configured exec-provider status from the same CLI. Generic exec providers run locally configured commands for other tools.
+Deploy, start, stop, and destroy an existing Mythic Compose installation. Check Mythic and configured exec-provider status from the same CLI. Generic exec providers run locally configured commands for other tools.
 
 ### 02 / Work through one interface
 
@@ -26,9 +26,18 @@ Inspect Mythic listeners, callbacks, and payloads through its GraphQL API. Disco
 
 ### 03 / Keep it scriptable
 
-TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. Command results retain their own output formats; `--json` is a logging flag, not a universal JSON response mode.
+TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **logs** fit existing operator workflows. The global `--json` flag formats logs rather than command results; `c4 detect --json` is the command-specific exception that prints detection results as JSON.
 
-**Current scope:** Mythic and generic exec providers are implemented; there is no dedicated Sliver provider. `c4 destroy mythic` brings the Compose project down with its volumes and offers to purge the Mythic data directory. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+**Current scope:** Mythic and generic exec providers are implemented; there are no dedicated Sliver or Havoc providers. `c4 destroy mythic` tears down the Compose project and non-external volumes, with a separately confirmed data-directory purge; `c4 stop mythic` stops containers while keeping them and their data. See the [command reference](docs/USAGE.md#command-reference) for provider-specific limits.
+
+## C2 support today
+
+| Framework | Current support |
+| --- | --- |
+| **Mythic** | Native integration: Compose deploy/start/stop/destroy operations plus status checks, listener management, and callback/payload listing through the Hasura GraphQL API. |
+| **Sliver** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Sliver API integration. |
+| **Havoc** | Detected by `c4 detect`; can be wrapped in an exec provider with operator-supplied start/stop/health commands. No dedicated native provider or Havoc API integration. |
+| **Other/custom C2** | Generic exec-provider YAML can run configured start/stop/health commands. Listener, callback, and payload operations remain Mythic-only. |
 
 ## Get started
 
