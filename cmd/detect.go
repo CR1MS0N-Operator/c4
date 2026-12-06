@@ -81,8 +81,8 @@ func applyDetect(results []detect.DetectionResult) error {
 
 	applied := 0
 	for _, res := range results {
-		if res.Type == provider.TypeMythic || res.Type == provider.TypeExec {
-			// Skip Mythic — already in c4.toml, not exec config
+		if res.Type == provider.TypeMythic || res.Type == provider.TypeSliver || res.Type == provider.TypeExec {
+			// Skip Mythic and Sliver — already first-class in c4.toml, not exec config
 			// Skip exec — already configured
 			continue
 		}

@@ -21,6 +21,13 @@ var deployCmd = &cobra.Command{
 		case "mythic":
 			nameFlag, _ := cmd.Flags().GetString("name")
 			return deployMythic(mythicProject(nameFlag, c2))
+		case "sliver":
+			nameFlag, _ := cmd.Flags().GetString("name")
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return deploySliver(p)
 		default:
 			return deployExec(c2)
 		}

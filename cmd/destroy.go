@@ -37,6 +37,13 @@ var destroyCmd = &cobra.Command{
 			}
 			return destroyMythic(p, mounts, mythicDataDir, name, force, bufio.NewReader(os.Stdin))
 		}
+		if c2 == "sliver" {
+			p, err := sliverProvider(nameFlag)
+			if err != nil {
+				return err
+			}
+			return destroySliver(p, force, bufio.NewReader(os.Stdin))
+		}
 
 		if !force {
 			fmt.Printf("Are you sure you want to destroy the %s instance? [y/N]: ", c2)

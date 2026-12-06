@@ -7,19 +7,20 @@
 - The Go toolchain specified in [go.mod](../go.mod) to build or install C4.
 - Docker Engine with Docker Compose v2 for Mythic lifecycle commands.
 - An existing [Mythic](https://github.com/its-a-feature/Mythic) installation with a Compose project for lifecycle commands, and its Hasura GraphQL endpoint and admin secret for API commands.
+- A local `sliver-server` binary for Sliver lifecycle commands. C4 runs it in daemon mode but does not install Sliver or manage its operator client.
 
-C4 does not install Mythic or provision its credentials. Generic exec providers use their own configured local commands and prerequisites.
+C4 does not install Mythic or provision its credentials. It also does not install Sliver. Generic exec providers use their own configured local commands and prerequisites.
 
 ## C2 support today
 
 | Framework | What C4 can do now | What it cannot do now |
 | --- | --- | --- |
 | **Mythic** | Deploy/start/stop/destroy the configured Compose project; check status, manage listeners, and list callbacks/payloads through the Hasura GraphQL API. | `payload generate` is a stub. |
-| **Sliver** | Detect installations, containers, and processes with `c4 detect`; run operator-supplied commands by configuring it as a generic exec provider. | No dedicated Sliver provider, no Sliver API integration, and no standalone `c4 start sliver` or `c4 stop sliver`. |
+| **Sliver** | Deploy/start/stop/destroy the configured `sliver-server daemon`; isolate named instances under `sliver.root_dir`; check process/listener status. | No Sliver API integration, listener management, callback/payload operations, or operator-account management. |
 | **Havoc** | Detect installations, containers, and processes with `c4 detect`; run operator-supplied commands by configuring it as a generic exec provider. | No dedicated Havoc provider, no Havoc API integration, and no standalone `c4 start havoc` or `c4 stop havoc`. |
 | **Other/custom C2** | Wrap local start/stop/health commands in generic exec-provider YAML. | Listener, callback, and payload operations remain Mythic-only. |
 
-For non-Mythic frameworks, "support" means detection plus the generic command wrapper. C4 does not know framework-specific APIs or safe default lifecycle commands for them.
+For frameworks without a native provider, "support" means detection plus the generic command wrapper. C4 does not know framework-specific APIs or safe default lifecycle commands for them.
 
 ## Install and configure
 
@@ -42,6 +43,12 @@ Edit the generated TOML before connecting to Mythic. The config loader expands a
 | `mythic.ssl` | Use TLS for the GraphQL connection. |
 | `mythic.cert_fingerprint` or `mythic.ca_file` | Trust the server certificate when it is not in the system store. |
 | `docker.socket` | Docker host endpoint used for Compose commands. The generated `unix:///var/run/docker.sock` is valid. URL schemes are used as-is; a bare path containing `/` is treated as a Unix socket, a bare hostname as TCP, and `""` inherits the Docker environment. |
+| `sliver.binary_path` | `sliver-server` executable name on `PATH` or an absolute path. |
+| `sliver.host` and `sliver.port` | Multiplayer listener bind address and port; the generated default is loopback-only `127.0.0.1:31337`. |
+| `sliver.root_dir` | Instance application root passed as `SLIVER_ROOT_DIR`; use an instance-specific absolute path or leading `~/`. Broad locations such as the filesystem root, user home, or system temp directory are refused. |
+| `sliver.log_path` | Daemon stdout/stderr log. Defaults inside `sliver.root_dir`. |
+| `sliver.timeout` | SIGTERM grace period before SIGKILL, capped at 5 seconds by the process supervisor. |
+| `sliver.enable_wg` or `sliver.tailscale` | Select Sliver's alternate listener modes. They are mutually exclusive and cannot be TCP-probed by `status`. |
 
 `mythic.version` and `defaults.data_dir` are configuration/display metadata rather than lifecycle inputs. `docker.compose_dir` is loaded and displayed by `c4 config view` but is not used by the current lifecycle implementation. In particular, C4 does not render `resources/compose/mythic.tmpl.yml` during `deploy`.
 
@@ -66,7 +73,7 @@ Inspect status after configuring the connection:
 c4 status mythic
 ```
 
-`c4 status` without a target checks Mythic and configured exec providers. Exec-provider YAML files live in `~/.c4/providers/`.
+`c4 status` without a target checks Mythic, Sliver, and configured exec providers. Exec-provider YAML files live in `~/.c4/providers/`.
 
 ## Exec providers
 
@@ -105,23 +112,21 @@ Token verification reads `/proc`, so tracked process teardown is Linux-only. On 
 
 Destroying an exec provider does not remove the framework or its data; it runs the configured stop command and any verifiable process-group cleanup.
 
-### Sliver, Havoc, and custom C2s
+### Havoc and custom C2s
 
-Sliver and Havoc have no dedicated provider implementation. To put either one under C4's generic command wrapper, create an exec-provider YAML named after it and supply the real commands for your installation. For example, adapt this `~/.c4/providers/sliver.yaml`:
+Havoc has no dedicated provider implementation. To put it under C4's generic command wrapper, create an exec-provider YAML named after it and supply the real commands for your installation. For example, adapt this `~/.c4/providers/havoc.yaml`:
 
 ```yaml
 type: exec
-name: sliver
-start: "/path/to/start-sliver-server.sh"
-stop: "/path/to/stop-sliver-server.sh"
+name: havoc
+start: "/path/to/start-havoc.sh"
+stop: "/path/to/stop-havoc.sh"
 health:
-  cmd: "pgrep -f sliver-server >/dev/null"
+  cmd: "pgrep -f havoc >/dev/null"
 timeout: 30
 ```
 
-With that file in place, `c4 deploy sliver` runs `start`, `c4 destroy sliver` runs the configured teardown after confirmation, and `c4 status` includes the exec-provider health result. Havoc and custom C2 tools use the same mechanism with their own names and commands.
-
-Because `sliver` and `havoc` are also hard-coded placeholder rows in the current status implementation, `c4 status sliver` or `c4 status havoc` can show both the real exec-provider row and a separate `Not configured` row. Treat the `Not configured` row as the absence of a native provider, not as a failure of the exec-provider health check.
+Custom C2 tools use the same mechanism with their own names and commands. Names of native providers (`mythic` and `sliver`) are reserved for the native lifecycle implementations; an exec-provider YAML with one of those names does not override them.
 
 ## Command reference
 
@@ -130,11 +135,11 @@ Use `c4 <command> --help` for subcommands and flags.
 | Command | Current behavior |
 | --- | --- |
 | `c4 init [--skip-detect]` | Generate the default configuration and provider directory, then optionally detect installed frameworks. |
-| `c4 deploy <c2> [--name <instance>]` | For `mythic`, run `docker compose -p <instance> -f <compose file> up -d`; the instance defaults to `mythic`. For an exec provider, run its configured `start` command detached. `--name` has no effect for exec providers. |
-| `c4 start mythic [--name <instance>]` | Run `docker compose -p <instance> up -d` for the configured Mythic Compose files. Only Mythic is supported. |
-| `c4 stop mythic [--name <instance>]` | Run `docker compose -p <instance> stop` after verifying the project exists. Containers, volumes, and data are kept. Only Mythic is supported. |
-| `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For an exec provider, run its configured teardown after confirmation. |
-| `c4 status [c2] [--name <instance>]` | Show Mythic Compose lifecycle and API health plus exec-provider status, or filter by exact name. When requested directly, `sliver` and `havoc` include hard-coded native-provider `Not configured` rows even when an exec provider of the same name is configured. |
+| `c4 deploy <c2> [--name <instance>]` | For `mythic`, run `docker compose -p <instance> -f <compose file> up -d`; for `sliver`, start the configured daemon. For an exec provider, run its configured `start` command detached. `--name` has no effect for exec providers. |
+| `c4 start mythic\|sliver [--name <instance>]` | Start the configured Mythic Compose project or Sliver daemon. |
+| `c4 stop mythic\|sliver [--name <instance>]` | Stop Mythic containers, keeping containers, volumes, and data; or terminate only the verified Sliver daemon process. |
+| `c4 destroy <c2> [--force] [--name <instance>]` | For `mythic`, tear down the Compose project and volumes, then offer a separately confirmed data-directory purge. For `sliver`, stop the verified daemon and offer a separately confirmed root purge. For an exec provider, run its configured teardown after confirmation. |
+| `c4 status [c2] [--name <instance>]` | Show Mythic Compose lifecycle and API health, Sliver status, and exec-provider status, or filter by exact name. `--name` selects a named Mythic Compose project or Sliver instance. `havoc` remains a placeholder row unless wrapped as an exec provider. |
 | `c4 listener list [c2]` | List Mythic C2 profiles. Only `mythic` is supported. |
 | `c4 listener start <name> [--c2 mythic]` | Start a Mythic C2 profile by name, creating it when absent. |
 | `c4 listener stop <id> [--c2 mythic]` | Stop a Mythic C2 profile by numeric ID. |
@@ -156,11 +161,20 @@ Use `c4 <command> --help` for subcommands and flags.
 - `destroy mythic` first verifies that the named project has containers or Compose-labeled volumes, then uses `docker compose down -v`. It also removes retired non-external volumes left by older Compose declarations and reports any volumes that remain.
 - The Mythic data purge is a separate prompt even when `--force` is used. C4 checks that no running or stopped container still mounts the data directory before offering or performing deletion; declining or EOF keeps the data.
 
+### Sliver lifecycle details
+
+- `deploy` and `start` launch `sliver-server daemon` detached with the configured listener flags, append output to the instance log, and record the process group with a random identity token.
+- `stop` terminates only that verified group and keeps all Sliver data. A second `deploy` while the verified group is running is refused.
+- `destroy` stops the daemon and then asks separately before deleting the instance root. The purge is skipped when any live process still advertises the root through `SLIVER_ROOT_DIR`; broad root locations are refused even when confirmed.
+- Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` uses the disjoint sibling root formed by resolving that path and appending `-<instance>` (for example, `sliver-redteam`), so purging one instance cannot recursively remove another.
+- On Linux process identity and root-use checks inspect `/proc`; on other platforms process verification fails closed when identity cannot be established. `status` TCP-probes only the direct mTLS listener mode and reports WireGuard/Tailscale instances from their managed process state.
+- C4 does not yet manage Sliver listeners, callbacks, payloads, generated implants, or operator accounts.
+
 ### Detection and `--apply`
 
 `c4 detect` scans `~/Tools/c2/`, running Docker container names, process names, and existing `~/.c4/providers/*.yaml` files. It recognizes `sliver` and `havoc` install directories, container names beginning with `sliver_` or `havoc_`, and `sliver-server`, `havoc-server`, or `havocs-server` process names, as well as custom install directories containing `docker-compose.yml` or `start.sh`. Detection is discovery only: it does not imply lifecycle or API support.
 
-`c4 detect --apply` writes scaffold YAML files for detected frameworks that are not already represented as Mythic or exec-provider configuration (in practice, detected Sliver/Havoc installations). It does not modify `c4.toml`; the current CLI help text overstates this behavior. Generated commands are placeholders; edit them before use.
+`c4 detect --apply` writes scaffold YAML files for detected frameworks that are not already represented as native or exec-provider configuration (in practice, detected Havoc or custom installations). It does not modify `c4.toml`; the current CLI help text overstates this behavior. Generated commands are placeholders; edit them before use.
 
 `c4 detect --json` prints detection results as JSON on stdout. This is a command-specific output flag, separate from the root logging flag described below.
 

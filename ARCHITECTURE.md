@@ -1,6 +1,6 @@
 # C4 Architecture
 
-C4 is a CLI control center with one native provider integration (Mythic) and a generic exec-provider path for other C2 frameworks. Mythic lifecycle commands drive an existing Docker Compose project, while Mythic API commands use its Hasura GraphQL endpoint. Sliver and Havoc are detection targets and can be wrapped as exec providers, but neither has a dedicated native provider or framework API integration.
+C4 is a CLI control center with native Mythic and Sliver lifecycle integrations plus a generic exec-provider path for other C2 frameworks. Mythic lifecycle commands drive an existing Docker Compose project, while Mythic API commands use its Hasura GraphQL endpoint. Sliver lifecycle commands supervise a configured local `sliver-server daemon`; Havoc and custom frameworks remain generic exec-provider or detection targets.
 
 [Project overview](README.md) · [Usage guide](docs/USAGE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -20,11 +20,11 @@ main.go         CLI entry point
 cmd/            CLI commands (Cobra)
 ├── root.go     Root command, global flags, config loading, logging
 ├── init.go     Configuration initialization and first-run detection
-├── deploy.go   Mythic Compose startup or detached exec-provider start command
-├── start.go    Start the configured Mythic Compose project
-├── stop.go     Stop Mythic containers, keeping containers, volumes, and data
-├── destroy.go  Mythic Compose/volume teardown or exec-provider teardown
-├── status.go   Mythic and exec-provider health/status table
+├── deploy.go   Mythic Compose, Sliver daemon, or exec-provider startup
+├── start.go    Start the configured Mythic Compose project or Sliver daemon
+├── stop.go     Stop Mythic containers or the verified Sliver daemon process
+├── destroy.go  Mythic Compose/volume, Sliver daemon, or exec-provider teardown
+├── status.go   Mythic, Sliver, and exec-provider health/status table
 ├── listener.go Mythic listener (C2 profile) operations
 ├── callback.go Mythic callback listing
 ├── payload.go  Mythic payload listing and generation stub
@@ -36,7 +36,8 @@ cmd/            CLI commands (Cobra)
 pkg/                  Core libraries
 ├── provider/         Provider interface and shared types
 ├── mythic/           Mythic provider implementation
-├── execprovider/     Generic shell-command provider for non-Mythic wrappers
+├── sliver/           Sliver daemon provider implementation
+├── execprovider/     Generic shell-command provider and tracked process supervisor
 ├── docker/           Docker Compose CLI wrapper
 ├── graphql/          Hasura GraphQL client and TLS handling
 ├── config/           Configuration loading, saving, and permissions
@@ -62,8 +63,12 @@ flowchart TD
     docker --> compose["Existing Mythic Compose project<br/>mythic.local_path"]
 
     cli -->|Exec deploy/destroy/status| execp["pkg/execprovider"]
-    execp --> shell["Configured shell commands<br/>Sliver/Havoc/custom YAML"]
+    execp --> shell["Configured shell commands<br/>Havoc/custom YAML"]
     execp --> statefiles["pid/log files<br/>provider directory"]
+
+    cli -->|Sliver deploy/start/stop/destroy/status| sliver["pkg/sliver"]
+    sliver --> daemon["sliver-server daemon<br/>SLIVER_ROOT_DIR instance root"]
+    sliver --> execp
 
     cli -->|Mythic status/listener/callback/payload| mythic["pkg/mythic"]
     mythic --> gql["pkg/graphql"]
@@ -71,20 +76,22 @@ flowchart TD
 
     provider["pkg/provider<br/>Provider interface + shared types"]
     mythic -. implements .-> provider
+    sliver -. implements .-> provider
     execp -. implements .-> provider
 ```
 
 ## Provider abstraction
 
-`pkg/provider` defines the shared `Provider` contract and data types. `pkg/mythic` and `pkg/execprovider` implement that contract, but the CLI does not use a dynamic provider registry today:
+`pkg/provider` defines the shared `Provider` contract and data types. `pkg/mythic`, `pkg/sliver`, and `pkg/execprovider` implement that contract, but the CLI does not use a dynamic provider registry today:
 
 - Mythic lifecycle commands call `pkg/docker` directly.
+- Sliver lifecycle commands instantiate `pkg/sliver` explicitly. The provider launches `sliver-server daemon` with `SLIVER_ROOT_DIR` and reuses `pkg/execprovider`'s detached process-group supervision for identity-verified start/stop/destroy operations.
 - Exec-provider lifecycle operations load YAML files from `~/.c4/providers/`. Deploy starts commands detached, in a process group where supported; destroy runs the configured stop command and, on Linux, kills only the token-verified recorded process group.
 - Mythic status, listener, callback, and payload commands instantiate the Mythic provider explicitly.
 
-Sliver and Havoc are recognized by host detection, but there are no `pkg/sliver` or `pkg/havoc` implementations. Their only current management path is the generic exec-provider YAML boundary, using operator-supplied start/stop/health commands; custom C2 tools use the same path. Listener, callback, and payload operations remain Mythic-only.
+Havoc is recognized by host detection but has no `pkg/havoc` implementation. Its current management path is the generic exec-provider YAML boundary, using operator-supplied start/stop/health commands; custom C2 tools use the same path. Listener, callback, and payload operations remain Mythic-only.
 
-A new native provider therefore needs both a `pkg/provider` implementation and explicit Cobra command wiring. The standalone `start` and `stop` commands currently support only Mythic.
+A new native provider needs both a `pkg/provider` implementation and explicit Cobra command wiring. The standalone `start` and `stop` commands support Mythic and Sliver.
 
 ## Trust and output boundaries
 
@@ -93,3 +100,4 @@ A new native provider therefore needs both a `pkg/provider` implementation and e
 - Tables printed from provider-reported data pass through `sanitizeField` so terminal control characters cannot be injected into the operator's display.
 - Exec providers execute operator-configured shell commands. Their YAML files are trusted local configuration, not untrusted remote input. On Linux, recorded process groups are signalled only after a per-deploy token is verified through `/proc`.
 - Mythic data deletion is separately confirmed even when Docker teardown is forced, and is blocked while any running or stopped container still mounts the configured data directory.
+- Sliver data deletion is separately confirmed even when daemon teardown is forced. It is blocked when a live process still advertises the root through `SLIVER_ROOT_DIR`, and broad root locations are refused.
