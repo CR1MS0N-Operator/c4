@@ -198,12 +198,20 @@ func (m *ComposeManager) Stop(ctx context.Context, name, composeFile string) err
 	return err
 }
 
+func projectContainerArgs(name string, runningOnly bool) []string {
+	args := []string{"-p", name, "ps", "-a"}
+	if runningOnly {
+		args = append(args, "--status", "running")
+	}
+	return append(args, "-q")
+}
+
 // ProjectContainers lists the container IDs belonging to the named compose
 // project, running and stopped alike. A project that does not exist yields an
 // empty list — docker compose exits zero either way, so callers must treat
 // empty as "nothing there" rather than inferring success.
 func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]string, error) {
-	out, err := m.runStdout(ctx, "-p", name, "ps", "-a", "-q")
+	out, err := m.runStdout(ctx, projectContainerArgs(name, false)...)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +223,7 @@ func (m *ComposeManager) ProjectContainers(ctx context.Context, name string) ([]
 // stopped, partially running and fully running projects without inspecting
 // every container.
 func (m *ComposeManager) ProjectRunningContainers(ctx context.Context, name string) ([]string, error) {
-	out, err := m.runStdout(ctx, "-p", name, "ps", "-q")
+	out, err := m.runStdout(ctx, projectContainerArgs(name, true)...)
 	if err != nil {
 		return nil, err
 	}

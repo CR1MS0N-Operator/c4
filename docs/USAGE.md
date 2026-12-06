@@ -151,6 +151,7 @@ Use `c4 <command> --help` for subcommands and flags.
 
 - `deploy`, `start`, `stop`, `status`, and `destroy` all accept `--name` for Mythic and resolve the same Compose project name. Without `--name`, the project is `mythic`.
 - `mythic.local_path` may be a project directory or a direct Compose file path. Directory mode includes the matching Compose override file when present.
+- `status mythic` combines Compose project state with health of the configured GraphQL endpoint. If Docker inspection fails the Compose state is reported as unknown while the endpoint is still checked; an explicitly named project with no containers or volumes is `Not deployed` even if the configured endpoint is healthy.
 - `stop mythic` uses `docker compose stop`: containers are stopped but kept, along with networks, volumes, and data.
 - `destroy mythic` first verifies that the named project has containers or Compose-labeled volumes, then uses `docker compose down -v`. It also removes retired non-external volumes left by older Compose declarations and reports any volumes that remain.
 - The Mythic data purge is a separate prompt even when `--force` is used. C4 checks that no running or stopped container still mounts the data directory before offering or performing deletion; declining or EOF keeps the data.

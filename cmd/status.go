@@ -6,8 +6,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 )
@@ -61,7 +63,7 @@ var statusCmd = &cobra.Command{
 
 		// Mythic
 		if targetC2 == "" || targetC2 == "mythic" {
-			displayMythicStatus(mythicProject(nameFlag, "mythic"))
+			displayMythicStatus(mythicProject(nameFlag, "mythic"), nameFlag != "")
 		}
 
 		// Exec providers from ~/.c4/providers/*.yaml
@@ -91,7 +93,14 @@ func init() {
 	statusCmd.Flags().String("name", "", "Mythic instance name (defaults to c2 name)")
 }
 
-func displayMythicStatus(name string) {
+type mythicStatusProbe interface {
+	Status(ctx context.Context) (*mythic.LifecycleStatus, error)
+	Connect(ctx context.Context) error
+	Health(ctx context.Context) (*provider.HealthCheckResult, error)
+	Disconnect(ctx context.Context) error
+}
+
+func displayMythicStatus(name string, explicitName bool) {
 	cfg := rootConfig.Mythic
 	p, err := configuredMythicProvider(name)
 	if err != nil {
@@ -99,58 +108,95 @@ func displayMythicStatus(name string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
 	host := fmt.Sprintf("%s:%d", cfg.Host, cfg.APIPort)
 	version := cfg.Version
 	if version == "" {
 		version = "latest"
 	}
+	status, message := assessMythicStatus(cfg, explicitName, p, 15*time.Second, 15*time.Second)
+	printHealthTable(rootLogger, name, "Mythic", status, host, version, message)
+}
 
-	lifecycle, err := p.Status(ctx)
-	if err != nil {
-		printHealthTable(rootLogger, name, "Mythic", "Error", host, version, err.Error())
-		return
-	}
+// assessMythicStatus combines two independent probes: Docker Compose describes
+// the selected local project, while GraphQL describes only the configured
+// endpoint. The endpoint probe gets its own timeout so a slow or unavailable
+// Docker daemon cannot consume its budget, and endpoint health never proves
+// that an explicitly named Compose project exists.
+func assessMythicStatus(cfg config.C2Config, explicitName bool, p mythicStatusProbe, lifecycleTimeout, apiTimeout time.Duration) (status, message string) {
+	lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), lifecycleTimeout)
+	lifecycle, lifecycleErr := p.Status(lifecycleCtx)
+	lifecycleCancel()
 
-	if state, message, terminal := mythicLifecyclePresentation(lifecycle); terminal {
-		printHealthTable(rootLogger, name, "Mythic", state, host, version, message)
-		return
-	}
-
-	composeNote := mythicComposeNote(lifecycle)
-
-	if cfg.HasuraSecret == "" {
-		status := "Running"
-		if lifecycle.State == mythic.LifecycleNotDeployed {
-			status = "Not deployed"
+	composeNote := ""
+	if lifecycleErr != nil {
+		composeNote = fmt.Sprintf("compose status unknown: %s", lifecycleErr.Error())
+	} else {
+		if state, note, terminal := mythicLifecyclePresentation(lifecycle); terminal {
+			return state, note
 		}
-		printHealthTable(rootLogger, name, "Mythic", status, host, version,
-			composeNote+"; hasura_secret not configured")
-		return
+		composeNote = mythicComposeNote(lifecycle)
 	}
 
-	if err := p.Connect(ctx); err != nil {
-		printHealthTable(rootLogger, name, "Mythic", "Unreachable", host, version,
-			fmt.Sprintf("%s; %s", composeNote, err.Error()))
-		return
+	apiNote := "hasura_secret not configured"
+	apiHealthy := false
+	apiUnreachable := false
+	apiError := false
+	apiUnhealthy := false
+	if cfg.HasuraSecret != "" {
+		apiCtx, apiCancel := context.WithTimeout(context.Background(), apiTimeout)
+		defer apiCancel()
+		if err := p.Connect(apiCtx); err != nil {
+			apiUnreachable = true
+			apiNote = err.Error()
+		} else {
+			defer p.Disconnect(context.Background())
+			health, err := p.Health(apiCtx)
+			if err != nil {
+				apiError = true
+				apiNote = err.Error()
+			} else {
+				apiHealthy = health.Healthy
+				apiUnhealthy = !health.Healthy
+				apiNote = health.Message
+			}
+		}
 	}
-	defer p.Disconnect(context.Background())
+	message = composeNote + "; endpoint: " + apiNote
 
-	health, err := p.Health(ctx)
-	if err != nil {
-		printHealthTable(rootLogger, name, "Mythic", "Error", host, version,
-			fmt.Sprintf("%s; %s", composeNote, err.Error()))
-		return
+	if lifecycleErr != nil {
+		switch {
+		case apiHealthy && !explicitName:
+			return "Running", message
+		case apiUnreachable:
+			return "Unreachable", message
+		case apiError:
+			return "Error", message
+		case apiUnhealthy:
+			return "Unhealthy", message
+		default:
+			return "Unknown", message
+		}
 	}
 
-	status := "Unhealthy"
-	if health.Healthy {
-		status = "Running"
+	if explicitName && lifecycle.State == mythic.LifecycleNotDeployed {
+		return "Not deployed", message
 	}
-	printHealthTable(rootLogger, name, "Mythic", status, host, version,
-		fmt.Sprintf("%s; %s", composeNote, health.Message))
+	if cfg.HasuraSecret == "" {
+		if lifecycle.State == mythic.LifecycleNotDeployed {
+			return "Not deployed", message
+		}
+		return "Running", message
+	}
+	if apiUnreachable {
+		return "Unreachable", message
+	}
+	if apiError {
+		return "Error", message
+	}
+	if apiHealthy {
+		return "Running", message
+	}
+	return "Unhealthy", message
 }
 
 // mythicLifecyclePresentation maps a compose lifecycle state onto the status

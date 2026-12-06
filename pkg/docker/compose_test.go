@@ -351,3 +351,14 @@ func TestParseContainerIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectContainerArgsRunningFilter(t *testing.T) {
+	all := strings.Join(projectContainerArgs("mythic", false), " ")
+	if all != "-p mythic ps -a -q" {
+		t.Fatalf("all-container args = %q", all)
+	}
+	running := strings.Join(projectContainerArgs("mythic", true), " ")
+	if running != "-p mythic ps -a --status running -q" {
+		t.Fatalf("running-container args = %q", running)
+	}
+}
