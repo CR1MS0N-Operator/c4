@@ -520,6 +520,16 @@ func probeScrubbingPremise(t *testing.T) (holds bool, detail string) {
 		terminateGroup(cmd.Process.Pid)
 	}()
 	time.Sleep(1200 * time.Millisecond)
+	// A launcher that failed outright also leaves no token carriers, so
+	// absence alone proves nothing: the premise only holds when the probe's
+	// scrubbed workload is demonstrably alive (same pid, exec-replaced into
+	// sleep) while carrying no token.
+	if !pidAlive(cmd.Process.Pid) {
+		return false, "probe chain did not survive; scrubbing cannot be evaluated here"
+	}
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid)); err != nil || !strings.HasPrefix(string(data), "sleep") {
+		return false, "probe chain did not exec into the scrubbed workload; scrubbing cannot be evaluated here"
+	}
 	carriers := tokenCarriers(token)
 	if len(carriers) == 0 {
 		return true, ""
@@ -596,7 +606,45 @@ func TestDeployEnvScrubbingLauncherRolledBack(t *testing.T) {
 	}
 }
 
+// TestDeployEnvScrubbingDelayedTokenLoss covers a launcher that still
+// carries the token at the first scan but re-execs scrubbed inside the
+// settle window: only the confirmation scan catches it, so this test fails
+// if the settle re-scan is removed. Timing: the first scan runs after the
+// early-exit window (~500ms) and the settle scan 500ms later; the launcher
+// scrubs at 750ms, between the two with margin on both sides.
+func TestDeployEnvScrubbingDelayedTokenLoss(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group verification is Linux-only")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	start := "echo $$ > '" + pidFile + "'; sleep 0.75; exec env -i sleep 33"
+	p := writeSvc(t, dir, "svc", start, "")
+
+	holds, detail := probeScrubbingPremise(t)
+	if !holds {
+		t.Skipf("scrubbing premise does not hold here: %s", detail)
+	}
+
+	err := p.Deploy(context.Background())
+	if err == nil {
+		t.Fatal("deploy must fail for a launcher that scrubs its token inside the settle window")
+	}
+	if !strings.Contains(err.Error(), "scrubbed") {
+		t.Fatalf("error = %q, want mention of environment scrubbing", err)
+	}
+	child := readRecordedPid(t, pidFile)
+	deadline := time.Now().Add(3 * time.Second)
+	for pidAlive(child) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pidAlive(child) {
+		t.Fatalf("scrubbed child pid %d survived rollback", child)
+	}
+}
+
 // readRecordedPid reads a pid a start command recorded with echo $$.
+
 func readRecordedPid(t *testing.T, path string) int {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
