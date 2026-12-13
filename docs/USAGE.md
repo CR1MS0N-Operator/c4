@@ -1,6 +1,6 @@
 # Using C4
 
-[← Project overview](../README.md) · [Architecture](../ARCHITECTURE.md) · [Contributing](../CONTRIBUTING.md)
+[← Project overview](../README.md) · [Architecture](../ARCHITECTURE.md) · [Security](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)
 
 ## Requirements
 
@@ -10,7 +10,7 @@
 - An existing [AdaptixC2](https://github.com/Adaptix-Framework/AdaptixC2) source checkout for Adaptix lifecycle commands.
 - A local `sliver-server` binary for Sliver lifecycle commands. C4 runs it in daemon mode but does not install Sliver or manage its operator client.
 
-C4 does not install Mythic, clone AdaptixC2, install Sliver, or provision their credentials. Generic exec providers use their own configured local commands and prerequisites.
+C4 does not install Mythic, clone AdaptixC2, install Sliver, or provision their credentials. Generic exec providers use their own configured local commands and prerequisites. Read the [operator security guide](security/operator-guide.md) before exposing any listener, Docker endpoint, or Mythic API beyond loopback.
 
 ## C2 support today
 

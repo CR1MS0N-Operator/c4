@@ -1,0 +1,15 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  security-scan:
+    permissions:
+      contents: read
+    uses: CR1MS0N-Operator/.github/.github/workflows/security-scan.yml@4fe9190401cc6a0436edbf6c73691b31aa2a7bfb # secscan 0.2.0
+    with:
+      secscan-ref: 4fe9190401cc6a0436edbf6c73691b31aa2a7bfb

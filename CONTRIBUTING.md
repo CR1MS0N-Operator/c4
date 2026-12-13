@@ -50,7 +50,7 @@ go test ./...
 ./c4 listener list
 ```
 
-Run `go vet ./... && go test ./...` before every commit. The current CI workflow checks gofmt, builds, vets, runs `go test -race ./...`, and runs govulncheck.
+Run `go vet ./... && go test ./...` before every commit. The current CI workflow checks gofmt, builds, vets, runs `go test -race ./...`, and runs govulncheck. Pull requests and pushes also run the deterministic `secscan` gate; see [docs/security/secscan.md](docs/security/secscan.md) for local invocation and triage rules.
 
 ## Code style
 
@@ -113,6 +113,7 @@ Full runbook: [WORKTREES.md](WORKTREES.md).
 - **Do not modify** `resources/compose/` templates without updating provider tests.
 - **Do not commit** secrets, API tokens, or live C2 configuration.
 - **Do not commit** default passwords — the Compose template requires explicit password environment variables and has no usable credential defaults.
+- **Do not use mutable GitHub Action or reusable-workflow references** — pin workflow `uses:` references to full commit SHAs.
 - **Documentation-only changes** stay documentation-only.
 
 ## Reporting issues

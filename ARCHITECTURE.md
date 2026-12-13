@@ -2,7 +2,7 @@
 
 C4 is a CLI control center with native Mythic, AdaptixC2, and Sliver integrations plus a generic exec-provider path for other C2 frameworks. Mythic lifecycle commands drive an existing Docker Compose project, while Mythic API commands use its Hasura GraphQL endpoint. Adaptix lifecycle commands drive the upstream AdaptixC2 Compose checkout and currently have no framework API integration. Sliver lifecycle commands supervise a configured local `sliver-server daemon`; Havoc and custom frameworks remain generic exec-provider or detection targets.
 
-[Project overview](README.md) · [Usage guide](docs/USAGE.md) · [Contributing](CONTRIBUTING.md)
+[Project overview](README.md) · [Usage guide](docs/USAGE.md) · [Threat model](docs/security/threat-model.md) · [Contributing](CONTRIBUTING.md)
 
 ## Stack
 
@@ -101,6 +101,8 @@ Havoc is recognized by host detection but has no `pkg/havoc` implementation. Its
 A new native provider therefore needs both a `pkg/provider` implementation and explicit Cobra command wiring. The standalone `start` and `stop` commands currently support Mythic, Adaptix, and Sliver.
 
 ## Trust and output boundaries
+
+The maintained threat model is [docs/security/threat-model.md](docs/security/threat-model.md); this section is the architecture-level summary.
 
 - Mythic API requests carry `x-hasura-admin-secret`; `pkg/graphql` verifies TLS by default, supports one operator-selected trust override (`ca_file`, `cert_fingerprint`, or `insecure_skip_verify`), and refuses cross-origin redirects.
 - C4 writes its configuration with mode `0600` and creates configuration directories with mode `0700`.

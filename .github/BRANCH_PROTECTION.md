@@ -29,6 +29,7 @@ These checks must pass before merge:
 
 - `Go build + vet` — gofmt, compile, vet, `go test -race`, and govulncheck from `.github/workflows/ci.yml`
 - `conventional-commits / Conventional Commits` — shared commit-message check from `.github/workflows/commitlint.yml`
+- `security-scan / secscan` — deterministic security scan from `.github/workflows/security-scan.yml`
 
 There is no separate `test` or `lint` workflow job; formatting and tests run inside `Go build + vet`. Verify the exact check names on a recent commit before applying them; they are the branch-protection contexts, not just workflow filenames.
 
@@ -39,7 +40,7 @@ There is no separate `test` or `lint` workflow job; formatting and tests run ins
 gh api repos/CR1MS0N-Operator/c4/branches/main/protection \
   --method PUT \
   --field required_pull_request_reviews='{"required_approving_review_count":1,"dismiss_stale_reviews":true,"require_code_owner_reviews":false}' \
-  --field required_status_checks='{"strict":true,"contexts":["Go build + vet","conventional-commits / Conventional Commits"]}' \
+  --field required_status_checks='{"strict":true,"contexts":["Go build + vet","conventional-commits / Conventional Commits","security-scan / secscan"]}' \
   --field enforce_admins=true \
   --field restrictions=null \
   --field required_linear_history=true \
