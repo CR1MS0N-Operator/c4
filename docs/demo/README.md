@@ -21,15 +21,15 @@ The recording demonstrates the generic exec-provider path with a synthetic servi
 ```mermaid
 flowchart LR
     tape[c4-demo.tape] --> prep[prepare-demo.sh]
-    prep --> c4bin["/tmp/c4-demo/bin/c4"]
-    prep --> rangebin["/tmp/c4-demo/bin/range-c2"]
-    prep --> yaml["/tmp/c4-demo/home/.c4/providers/range-c2.yaml"]
+    prep --> c4bin["~/.cache/c4-demo.XXXXXXXX/bin/c4"]
+    prep --> rangebin["~/.cache/c4-demo.XXXXXXXX/bin/range-c2"]
+    prep --> yaml["~/.cache/c4-demo.XXXXXXXX/home/.c4/providers/range-c2.yaml"]
     c4bin --> yaml
     c4bin --> rangebin
     rangebin --> loopback["http://127.0.0.1:selected-port/health"]
 ```
 
-The runnable recording sources are [`c4-demo.tape`](c4-demo.tape) and [`prepare-demo.sh`](prepare-demo.sh). The preparation script removes and recreates only `/tmp/c4-demo` (or a path under it selected with `C4_DEMO_ROOT`), builds `c4` and the small Go service, chooses a free loopback port in `18080–18119`, and writes the provider YAML plus a demo `env.sh`. The service is implemented in [`rangec2/main.go`](rangec2/main.go) and binds only to `127.0.0.1`.
+The runnable recording sources are [`c4-demo.tape`](c4-demo.tape) and [`prepare-demo.sh`](prepare-demo.sh). The preparation script creates a fresh private workspace with `mktemp` under `~/.cache`, builds `c4` and the small Go service, chooses a free loopback port in `18080–18119`, and writes the provider YAML plus a demo `env.sh`. It prints the `env.sh` path on stdout so callers can capture it instead of hard-coding the random workspace. It never reuses or deletes a pre-existing workspace, and setup failures remove only the fresh directory created by that run. The service is implemented in [`rangec2/main.go`](rangec2/main.go) and binds only to `127.0.0.1`.
 
 ## Regenerate the GIF
 
@@ -37,7 +37,7 @@ Requirements:
 
 - Linux (the recorded process-group lifecycle verifies identity through `/proc`);
 - the Go toolchain required by [go.mod](../../go.mod);
-- `bash` and GNU coreutils `realpath`;
+- `bash` and GNU coreutils (`mktemp`, `seq`, and `stat`);
 - [VHS v2](https://github.com/charmbracelet/vhs) on `PATH`; and
 - optionally JetBrains Mono for the recorded font.
 
@@ -58,26 +58,26 @@ The tape writes `docs/demo/c4-demo.gif`. Commit the updated GIF and tape togethe
 
 ## Run the same commands manually
 
-```bash
-bash docs/demo/prepare-demo.sh
-source /tmp/c4-demo/env.sh
-
-c4 init --skip-detect
-c4 config view
-cat ~/.c4/providers/range-c2.yaml
-c4 deploy range-c2
-c4 status range-c2
-c4 destroy range-c2 --force
-c4 detect --json
-c4 status range-c2
-```
-
-Clean up afterward:
+Keep the parentheses: the subshell prevents the demo `HOME` and `PATH` from affecting real operator configuration.
 
 ```bash
-c4 destroy range-c2 --force 2>/dev/null || true
-rm -rf /tmp/c4-demo
+(
+  demo_env="$(bash docs/demo/prepare-demo.sh)"
+  source "$demo_env"
+
+  c4 init --skip-detect
+  c4 config view
+  cat ~/.c4/providers/range-c2.yaml
+  c4 deploy range-c2
+  c4 status range-c2
+  c4 destroy range-c2 --force
+  c4 detect --json
+  c4 status range-c2
+  rm -rf -- "${C4_DEMO_ROOT:?}"
+)
 ```
+
+If the block is interrupted before cleanup, `C4_DEMO_ROOT` is inside the subshell only. Remove the unneeded fresh `~/.cache/c4-demo.XXXXXXXX` directory manually after confirming it is the demo workspace created by that run.
 
 ## Demo maintenance rules
 

@@ -2,8 +2,9 @@ Output docs/demo/c4-demo.gif
 
 Require bash
 Require go
-Require realpath
+Require mktemp
 Require seq
+Require stat
 
 Set Shell bash
 Set FontSize 18
@@ -16,10 +17,10 @@ Set Framerate 12
 Set Theme "Catppuccin Mocha"
 
 Hide
-Type "C4_DEMO_ROOT=/tmp/c4-demo bash docs/demo/prepare-demo.sh"
+Type "demo_env=$(bash docs/demo/prepare-demo.sh)"
 Enter
 Wait+Screen /Demo environment ready/
-Type "source /tmp/c4-demo/env.sh"
+Type 'source "$demo_env"'
 Enter
 Type "clear"
 Enter
@@ -69,6 +70,6 @@ Wait+Screen /Stopped/
 Sleep 2400ms
 
 Hide
-Type "rm -rf /tmp/c4-demo"
+Type 'rm -rf -- "${C4_DEMO_ROOT:?}"'
 Enter
 Sleep 300ms

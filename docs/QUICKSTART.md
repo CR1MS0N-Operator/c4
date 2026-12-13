@@ -39,20 +39,25 @@ Run the same demo locally on Linux from a repository checkout:
 ```bash
 git clone https://github.com/CR1MS0N-Operator/c4.git
 cd c4
-bash docs/demo/prepare-demo.sh
-export HOME=/tmp/c4-demo/home
-export PATH="/tmp/c4-demo/bin:$PATH"
 
-c4 init --skip-detect
-cat ~/.c4/providers/range-c2.yaml
-c4 deploy range-c2
-c4 status range-c2
-c4 destroy range-c2 --force
-c4 detect --json
-c4 status range-c2
+# Keep the parentheses: the subshell prevents the demo HOME/PATH
+# from affecting your real configuration.
+(
+  demo_env="$(bash docs/demo/prepare-demo.sh)"
+  source "$demo_env"
+
+  c4 init --skip-detect
+  cat ~/.c4/providers/range-c2.yaml
+  c4 deploy range-c2
+  c4 status range-c2
+  c4 destroy range-c2 --force
+  c4 detect --json
+  c4 status range-c2
+  rm -rf -- "${C4_DEMO_ROOT:?}"
+)
 ```
 
-The provider is named `range-c2` so it cannot be mistaken for a real framework. Its service listens only on `127.0.0.1` on a port selected when the demo environment is prepared. See [demo documentation](demo/README.md) for regeneration and cleanup instructions.
+The provider is named `range-c2` so it cannot be mistaken for a real framework. Its service listens only on `127.0.0.1` on a port selected when the demo environment is prepared. The preparation script creates a fresh private workspace with `mktemp` under the operator's cache directory; it never reuses or deletes a pre-existing workspace. See [demo documentation](demo/README.md) for regeneration and cleanup instructions.
 
 ## 3. Connect a real framework
 
