@@ -421,12 +421,22 @@ func isDefaultStateDir(dir string) bool {
 	if absDir == defaultDir {
 		return true
 	}
+	inputInfo, err := os.Lstat(absDir)
+	if err != nil {
+		return false
+	}
+	inputIsLink := inputInfo.Mode()&os.ModeSymlink != 0
+	defaultIsLink := false
+	if link, err := os.Lstat(defaultDir); err == nil && link.Mode()&os.ModeSymlink != 0 {
+		defaultIsLink = true
+	}
 	// When ~/.c4 itself is a symlink, the exact default path must reach
 	// EnsurePrivateDir's symlink guard. Do not treat the symlink target's
 	// direct path as equivalent: that would bypass the guard and chmod what
-	// may be a shared directory. Inode equality is only for aliases of the
-	// home directory above a real .c4 directory.
-	if link, err := os.Lstat(defaultDir); err == nil && link.Mode()&os.ModeSymlink != 0 {
+	// may be a shared directory. A home-directory alias that still ends at the
+	// same .c4 symlink is the default path, though; skipping the check there
+	// would write through the shared symlink without any guard at all.
+	if defaultIsLink && !inputIsLink {
 		return false
 	}
 	info, err := os.Stat(absDir)

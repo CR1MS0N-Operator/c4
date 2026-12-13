@@ -224,6 +224,44 @@ func TestInitThroughDefaultSymlinkTargetPreservesSharedDir(t *testing.T) {
 	}
 }
 
+func TestInitThroughHomeAliasStillGuardsSymlinkedDefaultDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	if err := os.Mkdir(realHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	homeAlias := filepath.Join(base, "home-alias")
+	if err := os.Symlink(realHome, homeAlias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeAlias)
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(realHome, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	configPath := filepath.Join(realHome, ".c4", "c4.toml")
+	err := Init(configPath)
+	if err == nil {
+		t.Fatal("Init wrote through a permissive symlinked default state directory reached by a home alias")
+	}
+	if _, statErr := os.Lstat(configPath); !os.IsNotExist(statErr) {
+		t.Fatalf("config exists after refused initialization: %v", statErr)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")
