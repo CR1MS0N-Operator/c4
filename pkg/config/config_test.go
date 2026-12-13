@@ -262,6 +262,43 @@ func TestInitThroughHomeAliasStillGuardsSymlinkedDefaultDir(t *testing.T) {
 	}
 }
 
+func TestInitThroughSeparateSymlinkToSameTargetIsCustom(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	customParent := filepath.Join(base, "custom")
+	if err := os.Mkdir(customParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customLink := filepath.Join(customParent, ".c4")
+	if err := os.Symlink(shared, customLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(customLink, "operator.toml")); err != nil {
+		t.Fatalf("separate custom symlink must not inherit the default-path symlink refusal: %v", err)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")
