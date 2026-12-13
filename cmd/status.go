@@ -289,10 +289,6 @@ func collectSliverStatus(nameFlag string) healthStatus {
 	return healthStatus{name: p.Name(), c2Type: "Sliver", status: status, host: p.Endpoint(), message: health.Message}
 }
 
-func displaySliverStatus(nameFlag string) {
-	printHealthStatus(collectSliverStatus(nameFlag))
-}
-
 func collectExecStatus(p *execprovider.Provider) healthStatus {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
