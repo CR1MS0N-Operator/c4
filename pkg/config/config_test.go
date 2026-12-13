@@ -199,6 +199,31 @@ func TestInitDoesNotTightenCustomDirNamedC4(t *testing.T) {
 	}
 }
 
+func TestInitThroughDefaultSymlinkTargetPreservesSharedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a filesystem symlink")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(t.TempDir(), "team-state")
+	if err := os.Mkdir(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Init(filepath.Join(target, "operator.toml")); err != nil {
+		t.Fatalf("Init through direct target path: %v", err)
+	}
+	if got := mode(t, target); got != 0o750 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")
