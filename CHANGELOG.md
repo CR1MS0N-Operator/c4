@@ -12,7 +12,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - CONTRIBUTING.md, CHANGELOG.md, and root SECURITY.md for cross-repo consistency
 - ARCHITECTURE.md — package layout, provider boundary, runtime flow diagram, and trust boundaries; linked from README
 - WORKTREES.md — dispatch isolation runbook for treehouse worktrees (branch-before-commit, commit-in-worktree, reachability check)
-- `treehouse.toml` — explicit worktree pool config (`root`, `max_trees`, `base_branch = "main"`)
+- `treehouse.toml` — explicit worktree pool config (`max_trees`, `base_branch = "main"`) with a per-operator default root
 - Weekly Dependabot coverage for Go modules and GitHub Actions, plus gofmt, race-test, and govulncheck CI gates
 - Mythic teardown: `c4 destroy mythic` removes the Compose project and non-external volumes, including retired project-labeled volumes, then offers a guarded data-directory purge
 - Exec-provider lifecycle state: detached process groups, per-provider logs, and Linux token-verified process-group teardown
@@ -30,6 +30,14 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - The unused `pkg/template` rendering helper; `resources/compose/mythic.tmpl.yml` remains a template asset outside the current CLI deploy path
 
 ### Security
+- Existing `~/.c4`, `c4.toml`, provider-YAML directories, Sliver roots, and exec-provider logs are tightened to private permissions before use; when no home directory can be resolved, default paths now fail closed instead of landing in the process working directory
+- Concurrent exec-provider deploy/destroy operations serialize through a lifecycle lock; process-group signaling failures are reported rather than silently treated as successful teardown, and permission-denied probes fail closed
+- Mythic and Sliver data purges refuse broad operating-system, container-runtime, credential, configuration, and personal-data roots; Docker mount audit decodes `docker inspect` JSON and detects ancestor/descendant overlaps in either direction, while live Sliver roots resolve relative process working directories and fail closed when empty or unresolvable
+- Retired Compose volume cleanup now fails closed when externality cannot be fully resolved, including unreadable files, `include` directives, malformed interpolation, missing required variables, or unsupported `.env` syntax
+- Instance identifiers reject path traversal spellings, control characters, Windows device names, and trailing-dot collisions before use in state files, shell commands, or Sliver roots
+- `c4 detect --apply` validates generated provider names and renders YAML and shell quoting with real encoders instead of interpolating unescaped detection results
+- Provider-controlled terminal output and final errors are bounded and stripped of terminal control characters; GraphQL responses are size-bounded and server-controlled error text is sanitized
+- The Go toolchain is raised to 1.26.12 for stdlib vulnerability fixes, `govulncheck` is pinned, workflow token permissions are read-only, and the shared commitlint workflow is pinned by commit SHA
 - Mythic connections now verify the server's TLS certificate instead of accepting any certificate. Mythic ships a self-signed certificate, so set `cert_fingerprint` or `ca_file` under `[mythic]` (or `insecure_skip_verify = true` to opt out) — see [Mythic TLS](docs/USAGE.md#mythic-tls)
 - Removed the silent plain-HTTP retry on `server_port`. The retry is now opt-in (`server_port_fallback = true`), uses the same scheme and TLS settings as `api_port`, and prints a warning
 - The GraphQL client no longer follows redirects to another origin, so `x-hasura-admin-secret` is never forwarded
@@ -43,7 +51,9 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - The Mythic Compose template requires explicit `MYTHIC_ADMIN_PASSWORD`, `MYTHIC_POSTGRES_PASSWORD`, and `MYTHIC_RABBITMQ_PASSWORD` values; its PostgreSQL and RabbitMQ image references are pinned by digest
 
 ### Fixed
+- Exec-provider connection validation no longer rejects valid quoted, redirected, or environment-assigned shell commands; malformed shell syntax is rejected before use
 - `c4 config set` keeps the other keys in `c4.toml` instead of rewriting the file with only the key being set
+- One malformed exec-provider YAML no longer hides every other valid provider from `c4 status`; deploy/destroy still fail closed when the requested provider cannot be identified
 - `c4 detect` now returns an empty result set instead of nil — `c4 detect --json` emits `[]` rather than `null` when nothing is found
 - Docker endpoint normalization handles Unix socket paths and TCP hostnames, Compose file discovery includes the standard file names and override files, and `stop`/`destroy` fail when the requested Compose project does not exist
 - Corrected stale documentation that described template-rendered Compose deployment, missing Mythic teardown, foreground-only exec providers, nonexistent build/package paths, unavailable CI checks, missing AdaptixC2/Sliver support, and the archived research repository as a current ecosystem link

@@ -40,7 +40,7 @@ func deployAdaptix(name string) error {
 
 	fmt.Printf("Adaptix '%s' deployed\n", name)
 	if address := p.RuntimeAddress(ctx); address != "" {
-		fmt.Printf("  Teamserver listener: %s\n", address)
+		fmt.Printf("  Teamserver listener: %s\n", sanitizeField(address))
 	} else {
 		fmt.Printf("  Teamserver profile: %s\n", filepath.Join(p.LocalPath(), "AdaptixServer", "server-dist", "profile.yaml"))
 	}

@@ -36,6 +36,23 @@ func TestNormalizeSocket(t *testing.T) {
 	}
 }
 
+func TestComposeManagerEnvOverridesDockerHost(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://ambient.example:2375")
+	m := NewComposeManager("/run/custom.sock", "")
+	count := 0
+	for _, entry := range m.env() {
+		if strings.HasPrefix(entry, "DOCKER_HOST=") {
+			count++
+			if entry != "DOCKER_HOST=unix:///run/custom.sock" {
+				t.Fatalf("DOCKER_HOST = %q, want configured socket override", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("DOCKER_HOST entries = %d, want exactly one", count)
+	}
+}
+
 func TestComposeFilesDirDiscovery(t *testing.T) {
 	dir := t.TempDir()
 
@@ -167,6 +184,36 @@ func TestRelativeMountTargetOverlap(t *testing.T) {
 	}
 }
 
+func TestResolveMountSourceFailsClosedForNonDirectoryTraversal(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveMountSource(filepath.Join(file, "child")); err == nil {
+		t.Fatal("mount source traversal through a file must fail closed")
+	}
+}
+
+func TestParseInspectMountSourcesKeepsNewlineInPath(t *testing.T) {
+	out := `[{"Type":"bind","Source":"/tmp/with\nnewline","Destination":"/x"}]` + "\n" +
+		`[{"Type":"bind","Source":"/other","Destination":"/y"}]` + "\n"
+	sources, err := parseInspectMountSources(out)
+	if err != nil {
+		t.Fatalf("parseInspectMountSources: %v", err)
+	}
+	if len(sources) != 2 || sources[0] != "/tmp/with\nnewline" || sources[1] != "/other" {
+		t.Fatalf("sources = %#v", sources)
+	}
+}
+
+func TestPathsOverlapFilesystemRoot(t *testing.T) {
+	root := filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
+	child := filepath.Join(os.TempDir(), "c4-mount-check")
+	if !pathsOverlap(root, child) {
+		t.Fatalf("pathsOverlap(%q, %q) = false, want true", root, child)
+	}
+}
+
 func TestParseExternalVolumeFiles(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -193,7 +240,7 @@ volumes:
   converted:
     external: false
 `)
-	got, err := parseExternalVolumeFiles([]string{base, override})
+	got, err := parseExternalVolumeFiles([]string{base, override}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +261,32 @@ volumes:
 	}
 }
 
+func TestParseExternalVolumeFilesEmptyOverrideNameClearsBaseName(t *testing.T) {
+	dir := t.TempDir()
+	base := dir + "/compose.yaml"
+	override := dir + "/compose.override.yaml"
+	if err := os.WriteFile(base, []byte(`volumes:
+  data:
+    external: true
+    name: customvol
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(`volumes:
+  data:
+    name: ""
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseExternalVolumeFiles([]string{base, override}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["customvol"] || !got["data"] {
+		t.Fatalf("empty override name did not restore key-based external name: %v", got)
+	}
+}
+
 func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
 	dir := t.TempDir()
 	p := dir + "/compose.yaml"
@@ -222,7 +295,7 @@ func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
     external:
       name: realvol
 `), 0o644)
-	got, err := parseExternalVolumeFiles([]string{p})
+	got, err := parseExternalVolumeFiles([]string{p}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,12 +304,114 @@ func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
 	}
 }
 
+func TestParseExternalVolumeFilesExplicitNullAttributes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"external-null", "volumes:\n  data:\n    external: null\n"},
+		{"name-null", "volumes:\n  data:\n    external: true\n    name: null\n"},
+	} {
+		if _, err := parseExternalVolumeFiles([]string{write(tc.name+".yaml", tc.content)}, ""); err == nil {
+			t.Errorf("%s in a base file must fail closed instead of becoming absent", tc.name)
+		}
+	}
+
+	base := write("compose.yaml", `volumes:
+  data:
+    external: true
+    name: customvol
+`)
+	override := write("compose.override.yaml", `volumes:
+  data:
+    external: null
+    name: null
+`)
+	got, err := parseExternalVolumeFiles([]string{base, override}, "")
+	if err != nil {
+		t.Fatalf("null override attributes must preserve the base attributes: %v", err)
+	}
+	if !got["customvol"] {
+		t.Fatalf("null override attributes did not preserve external base volume: %v", got)
+	}
+}
+
+func TestParseExternalVolumeFilesUnknownAttributeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(compose, []byte(`volumes:
+  data:
+    external: true
+    unexpected: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("unknown volume attributes must not be ignored in the security fallback")
+	}
+}
+
+func TestParseExternalVolumeFilesAcceptsSpecAttributesAndExtensions(t *testing.T) {
+	dir := t.TempDir()
+	compose := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(compose, []byte(`volumes:
+  data:
+    external: true
+    driver: local
+    driver_opts:
+      type: none
+    labels:
+      com.example: test
+    x-operator: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseExternalVolumeFiles([]string{compose}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["data"] {
+		t.Fatalf("specification volume attributes rejected: %v", got)
+	}
+}
+
 // Regression for warnings in config output: externality resolution must not
 // depend on docker compose config validating the deployment (missing env
 // files, unset variables), because teardown happens long after deploy.
 func TestParseExternalVolumeFilesUnreadable(t *testing.T) {
-	if _, err := parseExternalVolumeFiles([]string{"/nonexistent/compose.yaml"}); err == nil {
+	if _, err := parseExternalVolumeFiles([]string{"/nonexistent/compose.yaml"}, ""); err == nil {
 		t.Error("unreadable compose files must surface an error so removal is skipped")
+	}
+}
+
+func TestParseExternalVolumeFilesPartialReadFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(base, []byte(`volumes:
+  pgdata:
+    external: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingOverride := filepath.Join(dir, "compose.override.yaml")
+	if _, err := parseExternalVolumeFiles([]string{base, missingOverride}, ""); err == nil {
+		t.Fatal("partial compose externality data must surface an error instead of authorizing deletion")
+	}
+
+	invalidOverride := filepath.Join(dir, "compose.override.yaml")
+	if err := os.WriteFile(invalidOverride, []byte("volumes: [not-a-map]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{base, invalidOverride}, ""); err == nil {
+		t.Fatal("partially parseable compose externality data must surface an error instead of authorizing deletion")
 	}
 }
 
@@ -251,7 +426,7 @@ func TestParseExternalVolumeFilesInterpolatesNames(t *testing.T) {
     name: ${PROJECT}_pgdata
 `), 0o644)
 	os.WriteFile(dir+"/.env", []byte("PROJECT=myproj\n"), 0o644)
-	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,14 +450,325 @@ func TestInterpolateEnvOperators(t *testing.T) {
 		"${UNSET+alt}":    "",
 		"pre_${SET}_post": "pre_fromenv_post",
 		"$SET":            "fromenv",
-		"${UNSET:?err}":   "",
+		"escaped_$${SET}": "escaped_${SET}",
+		"positional_$1":   "positional_$1",
 		"plain":           "plain",
 		"${PARTIAL:-a_b}": "a_b",
 	}
 	for in, want := range cases {
-		if got := interpolateEnv(in, env); got != want {
+		got, err := interpolateEnv(in, []string{env}, false, "")
+		if err != nil {
+			t.Errorf("interpolateEnv(%q): %v", in, err)
+			continue
+		}
+		if got != want {
 			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestParseSimpleDotenvExactSubset(t *testing.T) {
+	got, err := parseSimpleDotenv(`# comment
+export PROJECT=myproj
+PLAIN=value # comment
+TABBED=value	# comment
+HASH=abc#def
+SQUOTED='literal$value'
+DQUOTED="simple"
+EMPTY=
+`)
+	if err != nil {
+		t.Fatalf("parseSimpleDotenv: %v", err)
+	}
+	want := map[string]string{
+		"PROJECT": "myproj",
+		"PLAIN":   "value",
+		"TABBED":  "value\t# comment",
+		"HASH":    "abc#def",
+		"SQUOTED": "literal$value",
+		"DQUOTED": "simple",
+		"EMPTY":   "",
+	}
+	for key, wantValue := range want {
+		if got[key] != wantValue {
+			t.Errorf("%s = %q, want %q", key, got[key], wantValue)
+		}
+	}
+}
+
+func TestParseSimpleDotenvUnsupportedSyntaxFailsClosed(t *testing.T) {
+	for _, data := range []string{
+		"PROJECT\n",
+		"PROJECT: value\n",
+		"PROJECT=\"$HOME/x\"\n",
+		"PROJECT=$$x\n",
+		"PROJECT=value\\\n",
+		"PROJECT='it\\'s'\n",
+		"PROJECT='it''s'\n",
+		"PROJECT=\"unterminated\n",
+	} {
+		if _, err := parseSimpleDotenv(data); err == nil {
+			t.Errorf("parseSimpleDotenv(%q) succeeded outside the exact fallback subset", data)
+		}
+	}
+}
+
+func TestInterpolateEnvRequiredVariableFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	env := dir + "/.env"
+	if err := os.WriteFile(env, []byte("EMPTY=\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{"${UNSET:?err}", "${UNSET?err}", "${EMPTY:?err}"} {
+		if _, err := interpolateEnv(in, []string{env}, false, ""); err == nil {
+			t.Errorf("interpolateEnv(%q) succeeded, want unresolved-required-variable error", in)
+		}
+	}
+	for _, in := range []string{"${UNSET", "${UNSET:foo}", "${}", "${1BAD}", "${UNSET:-$${x}}"} {
+		if _, err := interpolateEnv(in, []string{env}, false, ""); err == nil {
+			t.Errorf("interpolateEnv(%q) succeeded, want malformed-expression error", in)
+		}
+	}
+	if _, err := interpolateEnv("${SET:-fallback}", []string{dir}, false, ""); err == nil {
+		t.Error("unreadable compose env file must fail closed instead of being treated as absent")
+	}
+}
+
+func TestParseExternalVolumeFilesInterpolatesExplicitProjectName(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`volumes:
+  pgdata:
+    external: true
+    name: ${COMPOSE_PROJECT_NAME}_data
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/.env", []byte("COMPOSE_PROJECT_NAME=fileproj\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COMPOSE_PROJECT_NAME", "envproj")
+	got, err := parseExternalVolumeFiles([]string{compose}, "flagproj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["flagproj_data"] || len(got) != 1 {
+		t.Fatalf("external volumes = %#v, want only explicit project-derived name", got)
+	}
+}
+
+func TestComposeInterpolationEnvFilesHonorsComposeEnvFiles(t *testing.T) {
+	dir := t.TempDir()
+	one := filepath.Join(dir, "one.env")
+	two := filepath.Join(dir, "two.env")
+	if err := os.WriteFile(one, []byte("X=one\nY=one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(two, []byte("Y=two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COMPOSE_ENV_FILES", one+","+two)
+	files, required, err := composeInterpolationEnvFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !required || len(files) != 2 {
+		t.Fatalf("env files = %v required %v", files, required)
+	}
+	got, err := interpolateEnv("${X}_${Y}", files, required, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "one_two" {
+		t.Fatalf("interpolated value = %q, want later env file override", got)
+	}
+}
+
+func TestComposeInterpolationEnvFilesExplicitMissingFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COMPOSE_ENV_FILES", filepath.Join(dir, "missing.env"))
+	files, required, err := composeInterpolationEnvFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interpolateEnv("${X:-fallback}", files, required, ""); err == nil {
+		t.Fatal("missing explicitly configured env file must fail closed")
+	}
+}
+
+func TestComposeInterpolationEnvFilesEmptyEntriesUseDefaultEnv(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("X=file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COMPOSE_ENV_FILES", ",,,")
+	files, required, err := composeInterpolationEnvFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := interpolateEnv("${X:-fallback}", files, required, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "file" {
+		t.Fatalf("interpolated value = %q, want default .env", got)
+	}
+}
+
+func TestComposeInterpolationEnvFilesDisableEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("X=file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COMPOSE_DISABLE_ENV_FILE", "true")
+	files, required, err := composeInterpolationEnvFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := interpolateEnv("${X:-fallback}", files, required, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "fallback" {
+		t.Fatalf("interpolated value = %q, want disabled .env", got)
+	}
+}
+
+func TestComposeInterpolationEnvFilesInvalidDisableFailsClosed(t *testing.T) {
+	t.Setenv("COMPOSE_DISABLE_ENV_FILE", "not-a-bool")
+	if _, _, err := composeInterpolationEnvFiles(t.TempDir()); err == nil {
+		t.Fatal("invalid COMPOSE_DISABLE_ENV_FILE must fail closed")
+	}
+}
+
+func TestParseExternalVolumeFilesRequiredVariableFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`volumes:
+  pgdata:
+    external: true
+    name: ${PROJECT:?required}_pgdata
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("unresolved required interpolation must not authorize volume deletion")
+	}
+}
+
+func TestParseExternalVolumeFilesInterpolatedKeyFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`volumes:
+  ${VOLKEY}:
+    external: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("interpolated volume key must not be resolved by guessing")
+	}
+}
+
+func TestParseExternalVolumeFilesInvalidStringFlagFailsClosed(t *testing.T) {
+	for _, value := range []string{`"1"`, `"0"`, `"garbage"`, `" true "`} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			compose := dir + "/compose.yaml"
+			if err := os.WriteFile(compose, []byte("volumes:\n  pgdata:\n    external: "+value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+				t.Fatalf("invalid external boolean %s must not be coerced false", value)
+			}
+		})
+	}
+}
+
+func TestParseExternalVolumeFilesFalseAliasesAreNotExternal(t *testing.T) {
+	for _, value := range []string{"false", "no", "off", `"False"`} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			compose := dir + "/compose.yaml"
+			if err := os.WriteFile(compose, []byte("volumes:\n  pgdata:\n    external: "+value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := parseExternalVolumeFiles([]string{compose}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 0 {
+				t.Fatalf("false external alias %s produced external volumes %v", value, got)
+			}
+		})
+	}
+}
+
+func TestParseExternalVolumeFilesInvalidObjectExternalNameFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`volumes:
+  pgdata:
+    external:
+      name: 1
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("non-string object-form external name must not be guessed")
+	}
+}
+
+func TestParseExternalVolumeFilesConflictingObjectExternalNameFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	base := dir + "/compose.yaml"
+	override := dir + "/compose.override.yaml"
+	if err := os.WriteFile(base, []byte(`volumes:
+  pgdata:
+    external:
+      name: basevol
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(`volumes:
+  pgdata:
+    external:
+      name: othervol
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{base, override}, ""); err == nil {
+		t.Fatal("conflicting object-form external names must not be guessed")
+	}
+}
+
+func TestParseExternalVolumeFilesUnsupportedExternalTypeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`volumes:
+  pgdata:
+    external: 1
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("unsupported external attribute type must not authorize deletion")
+	}
+}
+
+func TestParseExternalVolumeFilesIncludeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := dir + "/compose.yaml"
+	if err := os.WriteFile(compose, []byte(`include:
+  - volumes.yaml
+volumes:
+  pgdata:
+    external: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("include directives must not authorize deletion from an incomplete fallback model")
 	}
 }
 
@@ -293,7 +779,7 @@ func TestParseExternalVolumeFilesStringFlag(t *testing.T) {
     external: ${USE_EXT:-true}
     name: myarch
 `), 0o644)
-	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"})
+	got, err := parseExternalVolumeFiles([]string{dir + "/compose.yaml"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +802,12 @@ func TestInterpolateEnvNestedDefaults(t *testing.T) {
 		"${UNSET:-pre_${INNER}_post}": "pre_deep_post",
 	}
 	for in, want := range cases {
-		if got := interpolateEnv(in, env); got != want {
+		got, err := interpolateEnv(in, []string{env}, false, "")
+		if err != nil {
+			t.Errorf("interpolateEnv(%q): %v", in, err)
+			continue
+		}
+		if got != want {
 			t.Errorf("interpolateEnv(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -330,7 +821,7 @@ func TestParseExternalVolumeFilesAliases(t *testing.T) {
 	for _, alias := range []string{"yes", "on", `"yes"`, `"on"`} {
 		p := dir + "/compose.yaml"
 		os.WriteFile(p, []byte("volumes:\n  arch:\n    external: "+alias+"\n    name: vol_"+strings.NewReplacer(`"`, "").Replace(alias)+"\n"), 0o644)
-		got, err := parseExternalVolumeFiles([]string{p})
+		got, err := parseExternalVolumeFiles([]string{p}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,6 +964,10 @@ cat <<'YAML'
 services:
   adaptix-server-runtime:
     volumes:
+      - type: bind
+        source: /operator/superseded.yaml
+        target: /app/profile.yaml
+        read_only: true
       - type: bind
         source: /operator/profile.yaml
         target: /app/profile.yaml

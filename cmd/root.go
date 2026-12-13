@@ -47,10 +47,21 @@ var rootCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("unable to determine home directory: %w", err)
 			}
-			cfgFile = filepath.Join(home, ".c4", "c4.toml")
+			configDir := filepath.Join(home, ".c4")
+			if _, err := os.Stat(configDir); err == nil {
+				if err := config.EnsurePrivateDir(configDir); err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("failed to stat config directory %q: %w", configDir, err)
+			}
+			cfgFile = filepath.Join(configDir, "c4.toml")
 		}
 
 		if _, err := os.Stat(cfgFile); err == nil {
+			if err := config.EnsurePrivateFile(cfgFile); err != nil {
+				return err
+			}
 			cfg, err := config.Load(cfgFile)
 			if err != nil {
 				return fmt.Errorf("failed to load config %q: %w", cfgFile, err)
@@ -68,7 +79,7 @@ var rootCmd = &cobra.Command{
 // Execute adds all child commands to the root command and executes it.
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, sanitizeError(err.Error()))
 		os.Exit(1)
 	}
 }

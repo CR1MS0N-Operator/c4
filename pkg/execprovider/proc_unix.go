@@ -3,6 +3,9 @@
 package execprovider
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -21,6 +24,20 @@ func killGroup(pgid int) error {
 	return syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
-func groupExists(pgid int) bool {
-	return syscall.Kill(-pgid, 0) == nil
+func lockProviderFile(file *os.File) error {
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return errLifecycleBusy
+	}
+	if err != nil {
+		return fmt.Errorf("lock lifecycle state: %w", err)
+	}
+	return nil
+}
+
+func unlockProviderFile(file *os.File) error {
+	return errors.Join(
+		syscall.Flock(int(file.Fd()), syscall.LOCK_UN),
+		file.Close(),
+	)
 }

@@ -64,11 +64,8 @@ func deployMythic(name string) error {
 	return nil
 }
 
-func deployExec(name string) error {
-	providers, err := loadExecProviders()
-	if err != nil {
-		return fmt.Errorf("load exec providers: %w", err)
-	}
+func findExecProvider(name string) (*execprovider.Provider, error) {
+	providers, loadErr := loadExecProviders()
 
 	var target *execprovider.Provider
 	for _, p := range providers {
@@ -79,7 +76,21 @@ func deployExec(name string) error {
 	}
 
 	if target == nil {
-		return fmt.Errorf("unknown C2: %q (no exec provider found in ~/.c4/providers/)", name)
+		if loadErr != nil {
+			return nil, fmt.Errorf("load exec providers: %w", loadErr)
+		}
+		return nil, fmt.Errorf("unknown C2: %q (no exec provider found in ~/.c4/providers/)", name)
+	}
+	if loadErr != nil {
+		rootLogger.Warn().Err(loadErr).Msg("ignoring invalid exec provider configs after finding requested provider")
+	}
+	return target, nil
+}
+
+func deployExec(name string) error {
+	target, err := findExecProvider(name)
+	if err != nil {
+		return err
 	}
 
 	rootLogger.Info().Str("name", name).Msg("deploying exec provider")

@@ -54,7 +54,7 @@ var initCmd = &cobra.Command{
 					if res.Running {
 						running = " (running)"
 					}
-					fmt.Printf("    - %s [%s]%s\n", res.Name, res.Type, running)
+					fmt.Printf("    - %s [%s]%s\n", sanitizeField(res.Name), sanitizeField(string(res.Type)), running)
 				}
 				fmt.Println("  Run 'c4 detect --apply' to auto-generate provider configs.")
 			}
