@@ -255,7 +255,7 @@ func TestDisplaySliverStatusUsesNamedInstanceProcessRecord(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop(context.Background()) })
 
-	out := captureStdout(t, func() { displaySliverStatus("redteam") })
+	out := captureStdout(t, func() { printHealthStatus(collectSliverStatus("redteam")) })
 	text := string(out)
 	if !strings.Contains(text, "redteam") || !strings.Contains(text, "Running") {
 		t.Fatalf("named status output = %q", text)
