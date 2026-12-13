@@ -402,37 +402,12 @@ func EnsurePrivateDir(dir string) error {
 	return nil
 }
 
-func isPathSeparator(c byte) bool {
-	return c == '/' || (filepath.Separator == '\\' && c == '\\')
-}
-
-func trimTrailingSeparators(path string) string {
-	for len(path) > 1 && isPathSeparator(path[len(path)-1]) {
-		// A drive root such as C:\ is not the same path as its volume name.
-		if len(path) == 3 && path[1] == ':' && isPathSeparator(path[2]) {
-			break
-		}
-		path = path[:len(path)-1]
-	}
-	return path
-}
-
 func splitConfigPath(path string) (dir, name string) {
 	dir, name = filepath.Split(path)
-	dir = trimTrailingSeparators(dir)
 	if dir == "" {
 		dir = "."
 	}
 	return dir, name
-}
-
-func splitLastPathElement(path string) (parent, base string) {
-	parent, base = filepath.Split(path)
-	parent = trimTrailingSeparators(parent)
-	if parent == "" {
-		parent = "."
-	}
-	return parent, base
 }
 
 // defaultStateDir returns the .c4 directory entry when dir names that entry
@@ -450,15 +425,11 @@ func defaultStateDir(dir string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	parent, base := splitLastPathElement(dir)
-	if base != ".c4" {
+	entry, err := provider.ResolveFilesystemPathEntry(dir)
+	if err != nil || filepath.Base(entry) != ".c4" {
 		return "", false
 	}
-	resolvedParent, err := provider.ResolveFilesystemPath(parent)
-	if err != nil {
-		return "", false
-	}
-	inputHomeInfo, err := os.Stat(resolvedParent)
+	inputHomeInfo, err := os.Stat(filepath.Dir(entry))
 	if err != nil {
 		return "", false
 	}
@@ -466,7 +437,7 @@ func defaultStateDir(dir string) (string, bool) {
 	if err != nil || !os.SameFile(inputHomeInfo, defaultHomeInfo) {
 		return "", false
 	}
-	return provider.JoinRawPath(resolvedParent, base), true
+	return entry, true
 }
 
 // Init creates a default config file at the given path if it does not exist.

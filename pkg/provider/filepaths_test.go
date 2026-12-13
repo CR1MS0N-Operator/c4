@@ -165,3 +165,77 @@ func TestJoinRawPathDoesNotCleanParentElement(t *testing.T) {
 		t.Fatalf("JoinRawPath cleaned or dropped traversal: %q", got)
 	}
 }
+
+func TestResolveFilesystemPathEntryPreservesFinalSymlink(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, ".c4")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveFilesystemPathEntry(link)
+	if err != nil {
+		t.Fatalf("ResolveFilesystemPathEntry: %v", err)
+	}
+	if got != link {
+		t.Fatalf("ResolveFilesystemPathEntry = %q, want preserved entry %q", got, link)
+	}
+}
+
+func TestResolveFilesystemPathEntryUsesKernelOrderForParents(t *testing.T) {
+	base := t.TempDir()
+	tools := filepath.Join(base, "tools")
+	releases := filepath.Join(base, "releases")
+	real := filepath.Join(releases, "r1")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(releases, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(tools, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := filepath.Join(tools, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + "data"
+	got, err := ResolveFilesystemPathEntry(raw)
+	if err != nil {
+		t.Fatalf("ResolveFilesystemPathEntry: %v", err)
+	}
+	want := filepath.Join(releases, "data")
+	if got != want {
+		t.Fatalf("ResolveFilesystemPathEntry = %q, want %q", got, want)
+	}
+}
+
+func TestResolveFilesystemPathEntryResolvesSymlinkChainInParent(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	intermediate := filepath.Join(base, "intermediate")
+	if err := os.Symlink(real, intermediate); err != nil {
+		t.Fatal(err)
+	}
+	parentLink := filepath.Join(base, "parent-link")
+	if err := os.Symlink(intermediate, parentLink); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveFilesystemPathEntry(filepath.Join(parentLink, ".c4"))
+	if err != nil {
+		t.Fatalf("ResolveFilesystemPathEntry: %v", err)
+	}
+	want := filepath.Join(real, ".c4")
+	if got != want {
+		t.Fatalf("ResolveFilesystemPathEntry = %q, want %q", got, want)
+	}
+}

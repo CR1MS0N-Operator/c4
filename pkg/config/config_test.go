@@ -374,6 +374,48 @@ func TestInitKernelDefaultThroughSymlinkParentTraversalStillGuarded(t *testing.T
 	}
 }
 
+func TestInitBareFilenameInsideDefaultDirTightensIt(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	stateDir := filepath.Join(home, ".c4")
+	if err := os.MkdirAll(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Chdir(stateDir)
+
+	if err := Init("operator.toml"); err != nil {
+		t.Fatalf("bare filename inside default state dir: %v", err)
+	}
+	if got := mode(t, stateDir); got != 0o700 {
+		t.Fatalf("default state directory mode = %o, want 700", got)
+	}
+}
+
+func TestInitDotTerminatedDefaultDirStillTightensIt(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	stateDir := filepath.Join(home, ".c4")
+	if err := os.MkdirAll(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	rawConfig := stateDir + string(filepath.Separator) + "." + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err != nil {
+		t.Fatalf("dot-terminated default state dir: %v", err)
+	}
+	if got := mode(t, stateDir); got != 0o700 {
+		t.Fatalf("default state directory mode = %o, want 700", got)
+	}
+}
+
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")

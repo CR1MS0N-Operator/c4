@@ -12,6 +12,19 @@ import (
 // equivalent for a symlink followed by "..", and a dangling symlink is not a
 // verified ancestor: either failure is rejected instead of guessing a fallback.
 func ResolveFilesystemPath(path string) (string, error) {
+	return resolveFilesystemPath(path, false)
+}
+
+// ResolveFilesystemPathEntry resolves path in kernel order while preserving
+// the final surviving path entry itself. Unlike ResolveFilesystemPath, a
+// symlink in that final position is not followed. This lets callers distinguish
+// a directory entry such as .c4 from the target that entry points to while
+// still resolving every parent component, including link/../ ordering.
+func ResolveFilesystemPathEntry(path string) (string, error) {
+	return resolveFilesystemPath(path, true)
+}
+
+func resolveFilesystemPath(path string, preserveFinalEntry bool) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("path must not be empty")
 	}
@@ -22,7 +35,7 @@ func ResolveFilesystemPath(path string) (string, error) {
 		}
 		path = abs
 	}
-	resolved, err := resolveAbsoluteFilesystemPath(path, 0)
+	resolved, err := resolveAbsoluteFilesystemPath(path, 0, preserveFinalEntry)
 	if err != nil {
 		return "", err
 	}
@@ -34,9 +47,9 @@ type resolvedFilesystemPath struct {
 	missing bool
 }
 
-func resolveAbsoluteFilesystemPath(path string, linksWalked int) (resolvedFilesystemPath, error) {
+func resolveAbsoluteFilesystemPath(path string, linksWalked int, preserveFinalEntry bool) (resolvedFilesystemPath, error) {
 	root, components := splitAbsolutePath(path)
-	return resolvePathComponents(root, components, linksWalked)
+	return resolvePathComponents(root, components, linksWalked, preserveFinalEntry)
 }
 
 func splitAbsolutePath(path string) (string, []string) {
@@ -70,7 +83,7 @@ func JoinRawPath(dir, element string) string {
 	return dir + string(filepath.Separator) + element
 }
 
-func resolvePathComponents(current string, components []string, linksWalked int) (resolvedFilesystemPath, error) {
+func resolvePathComponents(current string, components []string, linksWalked int, preserveFinalEntry bool) (resolvedFilesystemPath, error) {
 	if linksWalked > 255 {
 		return resolvedFilesystemPath{}, fmt.Errorf("too many symlinks resolving path")
 	}
@@ -84,7 +97,7 @@ func resolvePathComponents(current string, components []string, linksWalked int)
 		if parent := filepath.Dir(current); parent != current {
 			current = parent
 		}
-		return resolvePathComponents(current, remaining, linksWalked)
+		return resolvePathComponents(current, remaining, linksWalked, preserveFinalEntry)
 	}
 
 	next := JoinRawPath(current, component)
@@ -106,6 +119,9 @@ func resolvePathComponents(current string, components []string, linksWalked int)
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 {
+		if preserveFinalEntry && len(remaining) == 0 {
+			return resolvedFilesystemPath{path: next}, nil
+		}
 		target, err := os.Readlink(next)
 		if err != nil {
 			return resolvedFilesystemPath{}, err
@@ -114,7 +130,7 @@ func resolvePathComponents(current string, components []string, linksWalked int)
 		if !filepath.IsAbs(targetPath) {
 			targetPath = JoinRawPath(current, targetPath)
 		}
-		resolvedTarget, err := resolveAbsoluteFilesystemPath(targetPath, linksWalked+1)
+		resolvedTarget, err := resolveAbsoluteFilesystemPath(targetPath, linksWalked+1, false)
 		if err != nil {
 			return resolvedFilesystemPath{}, err
 		}
@@ -130,11 +146,11 @@ func resolvePathComponents(current string, components []string, linksWalked int)
 				return resolvedFilesystemPath{}, fmt.Errorf("symlink %q points to non-directory %q", next, resolvedTarget.path)
 			}
 		}
-		return resolvePathComponents(resolvedTarget.path, remaining, linksWalked+1)
+		return resolvePathComponents(resolvedTarget.path, remaining, linksWalked+1, preserveFinalEntry)
 	}
 
 	if !info.IsDir() && len(remaining) > 0 {
 		return resolvedFilesystemPath{}, fmt.Errorf("path component %q is not a directory", next)
 	}
-	return resolvePathComponents(next, remaining, linksWalked)
+	return resolvePathComponents(next, remaining, linksWalked, preserveFinalEntry)
 }
