@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/viper"
 )
 
@@ -401,36 +402,71 @@ func EnsurePrivateDir(dir string) error {
 	return nil
 }
 
-// isDefaultStateDir reports whether dir is the actual ~/.c4 state directory,
-// rather than an unrelated custom directory that happens to have the same base
-// name. It compares the parent directory as a home alias, not the .c4 inode:
-// inode equality cannot distinguish the same .c4 symlink reached through a
-// home alias from either its target or an unrelated symlink to that target.
-func isDefaultStateDir(dir string) bool {
+func isPathSeparator(c byte) bool {
+	return c == '/' || (filepath.Separator == '\\' && c == '\\')
+}
+
+func trimTrailingSeparators(path string) string {
+	for len(path) > 1 && isPathSeparator(path[len(path)-1]) {
+		// A drive root such as C:\ is not the same path as its volume name.
+		if len(path) == 3 && path[1] == ':' && isPathSeparator(path[2]) {
+			break
+		}
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+func splitConfigPath(path string) (dir, name string) {
+	dir, name = filepath.Split(path)
+	dir = trimTrailingSeparators(dir)
+	if dir == "" {
+		dir = "."
+	}
+	return dir, name
+}
+
+func splitLastPathElement(path string) (parent, base string) {
+	parent, base = filepath.Split(path)
+	parent = trimTrailingSeparators(parent)
+	if parent == "" {
+		parent = "."
+	}
+	return parent, base
+}
+
+// defaultStateDir returns the .c4 directory entry when dir names that entry
+// inside the operator's home, including when the home is reached through an
+// alias. The final .c4 component is deliberately not resolved: an unrelated
+// symlink to the same target is a custom path, while the default entry itself
+// must still reach EnsurePrivateDir's symlink guard. The parent is resolved in
+// kernel order so link/../ cannot make one directory look like the other.
+func defaultStateDir(dir string) (string, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return false
+		return "", false
 	}
-	defaultDir, err := filepath.Abs(filepath.Join(home, ".c4"))
+	defaultHome, err := provider.ResolveFilesystemPath(home)
 	if err != nil {
-		return false
+		return "", false
 	}
-	absDir, err := filepath.Abs(dir)
+	parent, base := splitLastPathElement(dir)
+	if base != ".c4" {
+		return "", false
+	}
+	resolvedParent, err := provider.ResolveFilesystemPath(parent)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if absDir == defaultDir {
-		return true
-	}
-	if filepath.Base(absDir) != ".c4" {
-		return false
-	}
-	inputHomeInfo, err := os.Stat(filepath.Dir(absDir))
+	inputHomeInfo, err := os.Stat(resolvedParent)
 	if err != nil {
-		return false
+		return "", false
 	}
-	defaultHomeInfo, err := os.Stat(filepath.Dir(defaultDir))
-	return err == nil && os.SameFile(inputHomeInfo, defaultHomeInfo)
+	defaultHomeInfo, err := os.Stat(defaultHome)
+	if err != nil || !os.SameFile(inputHomeInfo, defaultHomeInfo) {
+		return "", false
+	}
+	return provider.JoinRawPath(resolvedParent, base), true
 }
 
 // Init creates a default config file at the given path if it does not exist.
@@ -442,23 +478,33 @@ func Init(path string) error {
 		return fmt.Errorf("failed to stat config path %q: %w", path, err)
 	}
 
-	dir := filepath.Dir(path)
-	providersDir := filepath.Join(dir, "providers")
+	rawDir, name := splitConfigPath(path)
+	if name == "" {
+		return fmt.Errorf("config path %q must name a file", path)
+	}
 
 	// The default state directory is security-sensitive even when it already
 	// exists: a group-writable parent lets another local user replace c4.toml
 	// or provider YAML by rename. Custom config parents are left to the
-	// operator rather than chmodding an arbitrary shared directory.
-	if isDefaultStateDir(dir) {
-		if err := EnsurePrivateDir(dir); err != nil {
+	// operator rather than chmodding an arbitrary shared directory. Identify
+	// the default before resolving the full path: resolving .c4 itself would
+	// erase the distinction between the default symlink and its target.
+	if stateDir, isDefault := defaultStateDir(rawDir); isDefault {
+		if err := EnsurePrivateDir(stateDir); err != nil {
 			return err
 		}
 	}
+	resolvedPath, err := provider.ResolveFilesystemPath(path)
+	if err != nil {
+		return fmt.Errorf("resolve config path %q: %w", path, err)
+	}
+	dir := filepath.Dir(resolvedPath)
+	providersDir := filepath.Join(dir, "providers")
 	if err := EnsurePrivateDir(providersDir); err != nil {
 		return err
 	}
 
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
+	file, err := os.OpenFile(resolvedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
 	if err != nil {
 		if os.IsExist(err) {
 			return fmt.Errorf("config already exists at %q", path)
@@ -467,11 +513,11 @@ func Init(path string) error {
 	}
 	if _, err := file.WriteString(defaultConfigText); err != nil {
 		_ = file.Close()
-		_ = os.Remove(path)
+		_ = os.Remove(resolvedPath)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(resolvedPath)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	return nil

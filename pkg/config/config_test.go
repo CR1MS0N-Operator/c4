@@ -299,6 +299,81 @@ func TestInitThroughSeparateSymlinkToSameTargetIsCustom(t *testing.T) {
 	}
 }
 
+func TestInitDoesNotLexicallyTreatSymlinkParentTraversalAsDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	customState := filepath.Join(base, ".c4")
+	if err := os.Mkdir(customState, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(customState, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	rawConfig := filepath.Join(home, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + ".c4" + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err != nil {
+		t.Fatalf("kernel-order custom state path must not be blocked as default: %v", err)
+	}
+	if got := mode(t, customState); got != 0o750 {
+		t.Fatalf("custom state directory mode changed to %o", got)
+	}
+}
+
+func TestInitKernelDefaultThroughSymlinkParentTraversalStillGuarded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	homeChild := filepath.Join(home, "child")
+	if err := os.MkdirAll(homeChild, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(homeChild, filepath.Join(outside, "link")); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	rawConfig := filepath.Join(outside, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + ".c4" + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err == nil {
+		t.Fatal("kernel-order path to symlinked default .c4 succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(shared, "operator.toml")); !os.IsNotExist(err) {
+		t.Fatalf("config file exists through shared default symlink: %v", err)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
 func TestSetFollowsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.toml")
