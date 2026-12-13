@@ -301,6 +301,31 @@ func (f *blockingStatusBackend) ProjectVolumes(_ context.Context, _ string) ([]s
 	return f.volumes, nil
 }
 
+func TestDestroyAfterStatusSkipsRepeatedInventory(t *testing.T) {
+	sentinel := errors.New("inventory must not be repeated")
+	backend := &fakeComposeBackend{containersErr: sentinel, volumesErr: sentinel}
+	p := lifecycleProvider(backend)
+	status := &LifecycleStatus{State: LifecycleRunning, Containers: 1, Running: 1}
+
+	if err := p.DestroyAfterStatus(context.Background(), status); err != nil {
+		t.Fatalf("DestroyAfterStatus: %v", err)
+	}
+	if backend.downCalls != 1 {
+		t.Fatalf("Down calls = %d, want 1", backend.downCalls)
+	}
+}
+
+func TestDestroyAfterStatusRejectsMissingProject(t *testing.T) {
+	backend := &fakeComposeBackend{}
+	err := lifecycleProvider(backend).DestroyAfterStatus(context.Background(), &LifecycleStatus{})
+	if err == nil || !strings.Contains(err.Error(), "nothing was destroyed") {
+		t.Fatalf("DestroyAfterStatus error = %v, want missing project", err)
+	}
+	if backend.downCalls != 0 {
+		t.Fatal("teardown ran without evidence of an existing project")
+	}
+}
+
 func TestStatusInventoryChecksRunConcurrently(t *testing.T) {
 	backend := &blockingStatusBackend{
 		fakeComposeBackend: fakeComposeBackend{containers: []string{"abc123"}, running: []string{"abc123"}},
@@ -329,5 +354,33 @@ func TestStatusInventoryChecksRunConcurrently(t *testing.T) {
 	close(backend.release)
 	if err := <-done; err != nil {
 		t.Fatalf("Status: %v", err)
+	}
+}
+
+func TestDestroyInventoryChecksRunConcurrently(t *testing.T) {
+	backend := &blockingStatusBackend{
+		fakeComposeBackend: fakeComposeBackend{containers: []string{"abc123"}},
+		started:            make(chan string, 3),
+		release:            make(chan struct{}),
+	}
+	p := newMythicProviderWithCompose("mythic-test", config.C2Config{LocalPath: "/srv/mythic"}, backend)
+	done := make(chan error, 1)
+	go func() {
+		done <- p.Destroy(context.Background())
+	}()
+	seen := map[string]bool{}
+	deadline := time.After(2 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case name := <-backend.started:
+			seen[name] = true
+		case <-deadline:
+			close(backend.release)
+			t.Fatalf("destroy inventory checks did not start concurrently; saw %v", seen)
+		}
+	}
+	close(backend.release)
+	if err := <-done; err != nil {
+		t.Fatalf("Destroy: %v", err)
 	}
 }

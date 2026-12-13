@@ -126,8 +126,18 @@ func destroyMythic(lc mythicLifecycle, mounts mountChecker, dataDirFn func() (st
 		}
 	}
 
-	if err := lc.Destroy(ctx); err != nil {
-		return fmt.Errorf("destroy Mythic '%s': %w", name, err)
+	// In the noninteractive path the status lookup above is still fresh, so
+	// repeating the same inventory would only add two Docker round trips.
+	// An interactive confirmation can leave the project state open-endedly
+	// stale, though, and Destroy revalidates it before teardown.
+	var destroyErr error
+	if force {
+		destroyErr = lc.DestroyAfterStatus(ctx, status)
+	} else {
+		destroyErr = lc.Destroy(ctx)
+	}
+	if destroyErr != nil {
+		return fmt.Errorf("destroy Mythic '%s': %w", name, destroyErr)
 	}
 	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
 

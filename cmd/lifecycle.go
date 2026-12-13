@@ -19,6 +19,7 @@ import (
 type mythicLifecycle interface {
 	Status(ctx context.Context) (*mythic.LifecycleStatus, error)
 	Destroy(ctx context.Context) error
+	DestroyAfterStatus(ctx context.Context, status *mythic.LifecycleStatus) error
 }
 
 // mountChecker is the mount-audit slice of docker.ComposeManager used before

@@ -35,7 +35,9 @@ type fakeCompose struct {
 	removedVolumes   []string
 	// externalVolumes scripts docker names the compose model declares
 	// external; they must survive teardown.
-	externalVolumes map[string]bool
+	externalVolumes         map[string]bool
+	destroyCalls            int
+	destroyAfterStatusCalls int
 }
 
 func (f *fakeCompose) Up(_ context.Context, _, _ string) error   { return nil }
@@ -128,7 +130,7 @@ func (f *fakeCompose) Status(_ context.Context) (*mythic.LifecycleStatus, error)
 	}, nil
 }
 
-func (f *fakeCompose) Destroy(ctx context.Context) error {
+func (f *fakeCompose) destroy(ctx context.Context) error {
 	if err := f.Down(ctx, "mythic", "/nonexistent", true); err != nil {
 		return err
 	}
@@ -140,6 +142,16 @@ func (f *fakeCompose) Destroy(ctx context.Context) error {
 		return fmt.Errorf("volumes still present: %s", strings.Join(remaining, ", "))
 	}
 	return nil
+}
+
+func (f *fakeCompose) Destroy(ctx context.Context) error {
+	f.destroyCalls++
+	return f.destroy(ctx)
+}
+
+func (f *fakeCompose) DestroyAfterStatus(ctx context.Context, _ *mythic.LifecycleStatus) error {
+	f.destroyAfterStatusCalls++
+	return f.destroy(ctx)
 }
 
 func writeDataFile(t *testing.T, dir string) {
@@ -171,6 +183,28 @@ func TestDestroyMythicPipedAnswers(t *testing.T) {
 	}
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Fatal("data directory was not purged: piped second answer was lost")
+	}
+}
+
+func TestDestroyMythicForceReusesFreshInventory(t *testing.T) {
+	cc := &fakeCompose{containers: []string{"abc123"}}
+	reader := bufio.NewReader(strings.NewReader(""))
+	if err := destroyMythic(cc, cc, func() (string, error) { return filepath.Join(t.TempDir(), "missing"), nil }, "mythic", true, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
+	}
+	if cc.destroyAfterStatusCalls != 1 || cc.destroyCalls != 0 {
+		t.Fatalf("destroy calls = after-status %d, revalidating %d; want 1/0", cc.destroyAfterStatusCalls, cc.destroyCalls)
+	}
+}
+
+func TestDestroyMythicConfirmationRevalidatesInventory(t *testing.T) {
+	cc := &fakeCompose{containers: []string{"abc123"}}
+	reader := bufio.NewReader(strings.NewReader("y\n"))
+	if err := destroyMythic(cc, cc, func() (string, error) { return filepath.Join(t.TempDir(), "missing"), nil }, "mythic", false, reader); err != nil {
+		t.Fatalf("destroyMythic: %v", err)
+	}
+	if cc.destroyCalls != 1 || cc.destroyAfterStatusCalls != 0 {
+		t.Fatalf("destroy calls = revalidating %d, after-status %d; want 1/0", cc.destroyCalls, cc.destroyAfterStatusCalls)
 	}
 }
 
