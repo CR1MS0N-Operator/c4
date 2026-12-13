@@ -14,7 +14,7 @@ C4 controls adversary-emulation infrastructure and powerful local resources. Thi
 
 ## 2. Protect `c4.toml` and provider configuration
 
-`c4.toml` contains the Mythic Hasura admin secret. C4 writes it with mode `0600` and creates configuration directories with mode `0700`; preserve those permissions.
+`c4.toml` contains the Mythic Hasura admin secret. C4 writes it with mode `0600`, creates configuration directories with mode `0700`, and tightens the default config file and provider directory before use. A symlinked private directory is not chmodded as if C4 owned it; if its target is shared or too open, replace it or tighten it deliberately. Preserve those permissions.
 
 ```bash
 ls -l ~/.c4/c4.toml
