@@ -24,11 +24,6 @@ type MythicProvider struct {
 	connectProbe atomic.Pointer[provider.HealthCheckResult]
 }
 
-// NewMythicProvider creates a new Mythic provider instance.
-func NewMythicProvider(name string, cfg config.C2Config) *MythicProvider {
-	return &MythicProvider{name: name, cfg: cfg}
-}
-
 // Type returns the provider type.
 func (p *MythicProvider) Type() provider.Type {
 	return provider.TypeMythic
