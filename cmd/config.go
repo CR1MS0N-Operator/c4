@@ -120,7 +120,7 @@ var configViewCmd = &cobra.Command{
 		if rootConfig == nil {
 			return fmt.Errorf("no configuration loaded")
 		}
-		fmt.Printf("Defaults:\n  DataDir:  %s\n  LogLevel: %s\n", rootConfig.Defaults.DataDir, rootConfig.Defaults.LogLevel)
+		fmt.Printf("Defaults:\n  DataDir: %s\n", rootConfig.Defaults.DataDir)
 		fmt.Printf("Mythic:\n  Host:    %s\n  APIPort: %d\n  SSL:     %t\n  DataDir: %s\n  Version: %s\n",
 			rootConfig.Mythic.Host, rootConfig.Mythic.APIPort, rootConfig.Mythic.SSL, rootConfig.Mythic.DataDir, rootConfig.Mythic.Version)
 		fmt.Printf("Adaptix:\n  LocalPath: %s\n", rootConfig.Adaptix.LocalPath)

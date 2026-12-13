@@ -28,8 +28,7 @@ type Config struct {
 
 // DefaultsConfig contains default settings applied across the CLI.
 type DefaultsConfig struct {
-	DataDir  string `mapstructure:"data_dir"`
-	LogLevel string `mapstructure:"log_level"`
+	DataDir string `mapstructure:"data_dir"`
 }
 
 // C2Config contains connection details for a C2 provider.
@@ -89,8 +88,7 @@ func DefaultConfig() *Config {
 	dataDir := filepath.Join(home, ".c4", "data")
 	return &Config{
 		Defaults: DefaultsConfig{
-			DataDir:  dataDir,
-			LogLevel: "info",
+			DataDir: dataDir,
 		},
 		Mythic: C2Config{
 			Host:         "127.0.0.1",
@@ -126,7 +124,6 @@ const defaultConfigText = `# C4 (C2 Control Center) configuration file
 
 [defaults]
 data_dir = "~/.c4/data"
-log_level = "info"
 
 [mythic]
 host = "127.0.0.1"
