@@ -304,6 +304,85 @@ func TestParseExternalVolumeFilesObjectForm(t *testing.T) {
 	}
 }
 
+func TestParseExternalVolumeFilesExplicitNullAttributes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"external-null", "volumes:\n  data:\n    external: null\n"},
+		{"name-null", "volumes:\n  data:\n    external: true\n    name: null\n"},
+	} {
+		if _, err := parseExternalVolumeFiles([]string{write(tc.name+".yaml", tc.content)}, ""); err == nil {
+			t.Errorf("%s in a base file must fail closed instead of becoming absent", tc.name)
+		}
+	}
+
+	base := write("compose.yaml", `volumes:
+  data:
+    external: true
+    name: customvol
+`)
+	override := write("compose.override.yaml", `volumes:
+  data:
+    external: null
+    name: null
+`)
+	got, err := parseExternalVolumeFiles([]string{base, override}, "")
+	if err != nil {
+		t.Fatalf("null override attributes must preserve the base attributes: %v", err)
+	}
+	if !got["customvol"] {
+		t.Fatalf("null override attributes did not preserve external base volume: %v", got)
+	}
+}
+
+func TestParseExternalVolumeFilesUnknownAttributeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	compose := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(compose, []byte(`volumes:
+  data:
+    external: true
+    unexpected: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseExternalVolumeFiles([]string{compose}, ""); err == nil {
+		t.Fatal("unknown volume attributes must not be ignored in the security fallback")
+	}
+}
+
+func TestParseExternalVolumeFilesAcceptsSpecAttributesAndExtensions(t *testing.T) {
+	dir := t.TempDir()
+	compose := filepath.Join(dir, "compose.yaml")
+	if err := os.WriteFile(compose, []byte(`volumes:
+  data:
+    external: true
+    driver: local
+    driver_opts:
+      type: none
+    labels:
+      com.example: test
+    x-operator: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseExternalVolumeFiles([]string{compose}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["data"] {
+		t.Fatalf("specification volume attributes rejected: %v", got)
+	}
+}
+
 // Regression for warnings in config output: externality resolution must not
 // depend on docker compose config validating the deployment (missing env
 // files, unset variables), because teardown happens long after deploy.
@@ -425,6 +504,7 @@ func TestParseSimpleDotenvUnsupportedSyntaxFailsClosed(t *testing.T) {
 		"PROJECT=$$x\n",
 		"PROJECT=value\\\n",
 		"PROJECT='it\\'s'\n",
+		"PROJECT='it''s'\n",
 		"PROJECT=\"unterminated\n",
 	} {
 		if _, err := parseSimpleDotenv(data); err == nil {

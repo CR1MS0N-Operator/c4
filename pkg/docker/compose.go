@@ -728,6 +728,9 @@ func parseSimpleDotenvValue(value string) (string, error) {
 		return "", fmt.Errorf("quoted value is unterminated or has trailing content outside the exact fallback subset")
 	}
 	value = value[1 : len(value)-1]
+	if strings.ContainsRune(value, rune(quote)) {
+		return "", fmt.Errorf("quoted value contains an unescaped quote outside the exact fallback subset")
+	}
 	if strings.Contains(value, "\\") {
 		return "", fmt.Errorf("quoted value uses escapes outside the exact fallback subset")
 	}
@@ -977,8 +980,10 @@ func composeTruthy(s string) (bool, error) {
 // where both declare the same key the later file's attributes win.
 func parseExternalVolumeFiles(files []string, projectName string) (map[string]bool, error) {
 	type attrs struct {
-		name     string
-		external bool
+		name        string
+		nameSet     bool
+		external    bool
+		externalSet bool
 	}
 	merged := map[string]attrs{}
 	var resolveErrs []error
@@ -1007,6 +1012,13 @@ func parseExternalVolumeFiles(files []string, projectName string) (map[string]bo
 			resolveErrs = append(resolveErrs, fmt.Errorf("parse %s: %w", f, err))
 			continue
 		}
+		var rawParsed struct {
+			Volumes map[string]map[string]interface{} `yaml:"volumes"`
+		}
+		if err := yaml.Unmarshal(data, &rawParsed); err != nil {
+			resolveErrs = append(resolveErrs, fmt.Errorf("parse raw volume fields in %s: %w", f, err))
+			continue
+		}
 		if parsed.Include != nil {
 			resolveErrs = append(resolveErrs, fmt.Errorf("parse %s: include directives are not resolved by the fallback", f))
 			continue
@@ -1017,8 +1029,38 @@ func parseExternalVolumeFiles(files []string, projectName string) (map[string]bo
 				continue
 			}
 			a := merged[key]
-			if v.Name != nil {
-				a.name = *v.Name
+			rawFields := rawParsed.Volumes[key]
+			for field := range rawFields {
+				switch field {
+				case "name", "external", "driver", "driver_opts", "labels":
+				default:
+					if !strings.HasPrefix(field, "x-") {
+						resolveErrs = append(resolveErrs, fmt.Errorf("volume %q has unsupported attribute %q", key, field))
+					}
+				}
+			}
+			if rawName, present := rawFields["name"]; present {
+				if rawName == nil {
+					if !a.nameSet {
+						resolveErrs = append(resolveErrs, fmt.Errorf("name for volume %q has unsupported type <nil>", key))
+					}
+				} else {
+					n, ok := rawName.(string)
+					if !ok {
+						resolveErrs = append(resolveErrs, fmt.Errorf("name for volume %q has unsupported type %T", key, rawName))
+					} else {
+						a.name = n
+						a.nameSet = true
+					}
+				}
+			}
+			rawExternal, externalPresent := rawFields["external"]
+			if externalPresent && rawExternal == nil {
+				if !a.externalSet {
+					resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q has unsupported type <nil>", key))
+				}
+			} else if externalPresent {
+				a.externalSet = true
 			}
 			switch ext := v.External.(type) {
 			case bool:
@@ -1056,7 +1098,7 @@ func parseExternalVolumeFiles(files []string, projectName string) (map[string]bo
 					}
 				}
 			case nil:
-				// Attribute absent or explicitly null: not external.
+				// Attribute absent, or explicit null after validation above.
 			default:
 				resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q has unsupported type %T", key, ext))
 			}
