@@ -503,27 +503,6 @@ func profileAddress(path string) string {
 	return net.JoinHostPort(profile.Teamserver.Interface, strconv.Itoa(profile.Teamserver.Port))
 }
 
-// Address returns the teamserver bind address declared by the checkout's
-// generated server-dist profile, falling back to the source profile. It cannot
-// inspect Docker because the provider interface has no context; CLI lifecycle
-// output uses RuntimeAddress so Compose overrides are reflected. An empty
-// string means no readable profile declares a port.
-func (p *AdaptixProvider) Address() string {
-	if p.cfg.LocalPath == "" {
-		return ""
-	}
-	paths := []string{
-		filepath.Join(p.cfg.LocalPath, "AdaptixServer", "server-dist", "profile.yaml"),
-		filepath.Join(p.cfg.LocalPath, "AdaptixServer", "profile.yaml"),
-	}
-	for _, path := range paths {
-		if address := profileAddress(path); address != "" {
-			return address
-		}
-	}
-	return ""
-}
-
 func (p *AdaptixProvider) runtimeAddressForContainer(ctx context.Context, containerID string) string {
 	path, err := p.runtime.ContainerMountSource(ctx, containerID, runtimeProfileTarget)
 	if err != nil {

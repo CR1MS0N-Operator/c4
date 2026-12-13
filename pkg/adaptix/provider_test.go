@@ -542,42 +542,6 @@ func TestStatusLifecycleReportsAbsentProject(t *testing.T) {
 	}
 }
 
-func TestAddressPrefersGeneratedProfile(t *testing.T) {
-	path := checkout(t)
-	sourceDir := filepath.Join(path, "AdaptixServer")
-	distDir := filepath.Join(sourceDir, "server-dist")
-	if err := os.MkdirAll(distDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sourceDir, "profile.yaml"), []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 1111\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(distDir, "profile.yaml"), []byte("Teamserver:\n  interface: \"0.0.0.0\"\n  port: 4321\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := testProvider(path, &fakeCompose{}, &fakeCompose{})
-	if got := p.Address(); got != "0.0.0.0:4321" {
-		t.Fatalf("Address = %q, want generated profile address", got)
-	}
-}
-
-func TestAddressFallsBackToSourceProfile(t *testing.T) {
-	path := checkout(t)
-	sourceDir := filepath.Join(path, "AdaptixServer")
-	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sourceDir, "profile.yaml"), []byte("Teamserver:\n  interface: \"::\"\n  port: 8443\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := testProvider(path, &fakeCompose{}, &fakeCompose{})
-	if got := p.Address(); got != "[::]:8443" {
-		t.Fatalf("Address = %q, want source profile address", got)
-	}
-}
-
 func TestLifecycleRejectsCheckoutWithoutComposeFile(t *testing.T) {
 	path := t.TempDir()
 	p := testProvider(path, &fakeCompose{}, &fakeCompose{})
