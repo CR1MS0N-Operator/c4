@@ -43,9 +43,8 @@ type ExecConfig struct {
 
 // Provider implements provider.Provider by wrapping external commands.
 type Provider struct {
-	name   string
-	cfg    ExecConfig
-	health provider.HealthCheckResult
+	name string
+	cfg  ExecConfig
 }
 
 // New creates a new exec provider from a parsed config.
