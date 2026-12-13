@@ -5,6 +5,10 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 ## [Unreleased]
 
 ### Added
+- Native AdaptixC2 lifecycle integration: upstream build/runtime Compose orchestration, effective-profile validation, status, and guarded teardown
+- Native Sliver daemon lifecycle integration: configured `sliver-server daemon` startup, tracked process state, named instance isolation, status, and guarded root teardown
+- Documentation wiki in `docs/` with quickstart, complete usage guide, configuration reference, troubleshooting, architecture decision records, and a reproducible terminal demo
+- Scoped ROADMAP.md grounded in current repository gaps
 - CONTRIBUTING.md, CHANGELOG.md, and root SECURITY.md for cross-repo consistency
 - ARCHITECTURE.md — package layout, provider boundary, runtime flow diagram, and trust boundaries; linked from README
 - WORKTREES.md — dispatch isolation runbook for treehouse worktrees (branch-before-commit, commit-in-worktree, reachability check)
@@ -18,7 +22,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - `c4 stop mythic` now uses `docker compose stop`, keeping containers, volumes, and data; `destroy` is the full teardown path
 - Exec-provider `deploy` now detaches the start command instead of running it in the foreground, and `destroy` combines the configured stop command with verified process-group cleanup
 - Config loading expands leading `~` path values, and the generated Docker socket default is the valid `unix:///var/run/docker.sock`
-- README and operator documentation reorganized around the current Mythic + exec-provider scope
+- README and operator documentation reorganized around the current Mythic, AdaptixC2, Sliver, detection, and exec-provider scope
 - Documentation synchronized with current CLI behavior: corrected build commands, configuration-key behavior, non-Mythic C2 support, exec-provider schema, lifecycle semantics, branch-protection check names, the architecture diagram, and the duplicate security policy copy
 - `golang.org/x` dependencies were bumped, and the `actions/checkout` and `actions/setup-go` workflow references are pinned to commit SHAs
 
@@ -42,7 +46,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - `c4 config set` keeps the other keys in `c4.toml` instead of rewriting the file with only the key being set
 - `c4 detect` now returns an empty result set instead of nil — `c4 detect --json` emits `[]` rather than `null` when nothing is found
 - Docker endpoint normalization handles Unix socket paths and TCP hostnames, Compose file discovery includes the standard file names and override files, and `stop`/`destroy` fail when the requested Compose project does not exist
-- Corrected stale documentation that described template-rendered Compose deployment, missing Mythic teardown, foreground-only exec providers, nonexistent build/package paths, and unavailable CI checks
+- Corrected stale documentation that described template-rendered Compose deployment, missing Mythic teardown, foreground-only exec providers, nonexistent build/package paths, unavailable CI checks, missing AdaptixC2/Sliver support, and the archived research repository as a current ecosystem link
 
 ## 2026-08-11 → 2026-08-22 — Documentation
 
