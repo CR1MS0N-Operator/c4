@@ -453,28 +453,6 @@ func TestDeployKillsStartedProcessWhenPidWriteFails(t *testing.T) {
 	t.Fatal("started process survived pid-write failure")
 }
 
-// procCmdlineExists reports whether any live process's argv matches the given
-// NUL-joined form exactly (e.g. "sleep\x0031" for `sleep 31`).
-func procCmdlineExists(argv string) bool {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if _, err := strconv.Atoi(e.Name()); err != nil {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-		if strings.TrimRight(string(raw), "\x00") == argv {
-			return true
-		}
-	}
-	return false
-}
-
 // anyTokenCarrier reports whether any live process carries a C4 deploy token
 // in its environment.
 func anyTokenCarrier(t *testing.T) bool {
