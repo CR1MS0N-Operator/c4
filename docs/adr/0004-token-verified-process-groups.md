@@ -14,10 +14,10 @@ Exec providers and Sliver both need the same guarantee: after a detached start c
 Use a process group plus a random per-deploy identity token as the ownership record.
 
 - Deploy starts the command detached in a new process group where supported.
-- C4 injects a random `C4_DEPLOY_TOKEN` into the start environment.
+- C4 injects a random `C4_DEPLOY_TOKEN` into the start environment, replacing any inherited value.
 - After the process settles, C4 verifies through Linux `/proc` that a live group member still carries that token.
 - Only a verified group is recorded as `<pgid> <token>` in a private pid file.
-- A second deploy is refused while the verified group is live.
+- A second deploy is refused while the verified group is live, and lifecycle operations serialize through a per-provider advisory lock where the platform supports it.
 - Destroy verifies the group again before signalling it; an unverifiable group is left alone and reported.
 - If a just-started process cannot be verified and no configured stop path exists, deploy kills that new group rather than leaving it unmanaged.
 
@@ -40,4 +40,4 @@ Costs:
 - The supervisor and pid-file format are implemented in [`pkg/execprovider/provider.go`](../../pkg/execprovider/provider.go).
 - Linux environment inspection lives in `pkg/execprovider/proc_linux.go`; unsupported platforms fail closed.
 - Sliver reuses the tracked process-group mechanism in [`pkg/sliver/provider.go`](../../pkg/sliver/provider.go).
-- Tests cover group teardown, refusal while running, daemonized launchers, unverified groups, pid-write rollback, environment scrubbing, and stop-command fallback in `pkg/execprovider/provider_test.go`.
+- Tests cover group teardown, refusal while running, lifecycle locking, daemonized launchers, unverified groups, pid-write rollback, environment scrubbing, special log targets, zombie/process-state handling, and stop-command fallback in `pkg/execprovider/provider_test.go` and `pkg/execprovider/proc_linux_test.go`.

@@ -21,7 +21,7 @@ Each file declares:
 - an optional HTTP or shell health check;
 - timeout and log-path settings.
 
-Exec providers are trusted local configuration, not untrusted plugins. They support command lifecycle and health only; framework-specific listener, callback, payload, and API operations remain unsupported unless a native provider implements them.
+Exec providers are trusted local configuration, not untrusted plugins. Names are constrained so provider state cannot escape the provider directory, shell syntax is validated without executing commands, and lifecycle operations use the shared token-verified process supervisor. They support command lifecycle and health only; framework-specific listener, callback, payload, and API operations remain unsupported unless a native provider implements them.
 
 ## Consequences
 
@@ -40,7 +40,7 @@ Costs:
 
 ## Evidence
 
-- Schema parsing, validation, health checks, process tracking, and unsupported API methods are implemented in [`pkg/execprovider/provider.go`](../../pkg/execprovider/provider.go).
+- Schema parsing, provider-name validation, shell syntax validation, health checks, lifecycle locking, process tracking, and unsupported API methods are implemented in [`pkg/execprovider/provider.go`](../../pkg/execprovider/provider.go).
 - Provider loading is hard-coded to `$HOME/.c4/providers` in [`cmd/status.go`](../../cmd/status.go).
-- `detect --apply` generates placeholder YAML only; see [`cmd/detect.go`](../../cmd/detect.go).
+- `detect --apply` generates placeholder YAML only, validates generated names, and avoids overwriting existing files; see [`cmd/detect.go`](../../cmd/detect.go).
 - Lifecycle routing and native-name collision behavior are covered by `cmd/destroy_test.go` tests including `TestLifecycleCommandsExposeExecSelectionFlag` and `TestExecFlagSelectsCollidingWrapper`.

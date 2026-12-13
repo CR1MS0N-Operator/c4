@@ -45,7 +45,7 @@ Configuration details, file permissions, every TOML key, and the complete exec-p
 - `~/.c4/c4.toml` contains the Mythic Hasura admin secret and is written with mode `0600`; existing config/provider state is held to private file and directory permissions.
 - Secret values must be supplied through a hidden prompt or stdin, never as positional command-line arguments.
 - Mythic, AdaptixC2, and Sliver paths should point to existing installations, not directories C4 should create or provision.
-- With `--config /path/to/c4.toml`, initialization creates a provider directory beside that file, but current lifecycle/status provider loading still scans only `$HOME/.c4/providers`.
+- With `--config /path/to/c4.toml`, initialization creates a provider directory beside the resolved config file, but current lifecycle/status provider loading still scans only `$HOME/.c4/providers`.
 
 Inspect the non-secret subset of the effective configuration:
 
@@ -88,7 +88,7 @@ This model has deliberate failure modes:
 - a second deploy is refused while the verified group is live;
 - a start command that scrubs its environment can be unverifiable;
 - if no `stop` command exists and the new process cannot be verified, deploy kills that just-started process rather than leaving it unmanageable;
-- when a configured `stop` command is the teardown path, deploy can succeed without recording an unverifiable process group;
+- when a configured `stop` command is the teardown path, deploy can succeed without recording a process group;
 - malformed PID files are errors, not silent successes;
 - a group that survives SIGTERM and SIGKILL is reported rather than treated as cleaned up.
 
@@ -169,7 +169,7 @@ Fields returned by frameworks are sanitized before being written to the terminal
 
 - `deploy` and `start` launch `sliver-server daemon` detached with `SLIVER_ROOT_DIR` and the configured listener flags, append output to the instance log, and record the process group plus a random identity token.
 - `stop` terminates only the verified tracked group and keeps all Sliver data. A second deploy while the verified group is running is refused.
-- `destroy` stops the daemon and then asks separately before deleting the instance root. The purge is skipped when a live process still advertises that root through `SLIVER_ROOT_DIR`; broad root locations are refused even when confirmed.
+- `destroy` stops the daemon and then asks separately before deleting the instance root. The purge is skipped or fails closed when a live process may still use an overlapping root, whether through `SLIVER_ROOT_DIR` or Sliver's passwd-home `.sliver` default; broad root locations are refused even when confirmed.
 - Without `--name`, state lives directly in `sliver.root_dir`. A custom `--name` uses the disjoint sibling root formed by resolving that path and appending `-<instance>`; for example, `sliver-redteam`. Names are portable identifiers: 1–63 characters, starting with a letter or digit, then letters, digits, `.`, `_`, or `-`; trailing dots and Windows device names are rejected.
 - The default listener is loopback-only `127.0.0.1:31337`. `tailscale` and `enable_wg` are mutually exclusive alternate listener modes.
 - On Linux, process identity and root-use checks inspect `/proc`; on other platforms process verification fails closed when identity cannot be established.

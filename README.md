@@ -34,7 +34,7 @@ TOML configuration, YAML exec-provider definitions, verbose logging, and JSON **
 
 [![C4 terminal demo](docs/demo/c4-demo.gif)](docs/demo/README.md)
 
-The recording uses a synthetic loopback service and a generic exec provider. It demonstrates initialization, configuration, deployment, status, detection, and teardown without touching real C2 infrastructure. The [tape and preparation script](docs/demo/README.md) are committed so the recording can be regenerated.
+The recording uses a synthetic loopback service and a generic exec provider. It demonstrates initialization, configuration, deployment, status, detection, and teardown without touching real C2 infrastructure. The [tape](docs/demo/c4-demo.tape) and [preparation script](docs/demo/prepare-demo.sh) are committed so the recording can be regenerated; see the [demo documentation](docs/demo/README.md).
 
 ## C2 support today
 

@@ -15,7 +15,6 @@ This roadmap is scoped to gaps visible in the current repository. It is not a co
 
 | Item | Evidence today | Desired outcome |
 | --- | --- | --- |
-| Wire or correct the Hasura secret environment override | Listener/callback/payload errors mention `C4_MYTHIC_HASURA_SECRET`, but [configuration loading](pkg/config/config.go) reads only TOML. | Either support a documented environment override or remove the stale error text and document one canonical source. |
 | Resolve the `payload generate` stub | [`cmd/payload.go`](cmd/payload.go) exposes the command and immediately returns `not yet implemented`. | Implement a narrow Mythic generation flow with validation, or remove/hide the command until it works. |
 | Align custom-config provider loading | `config.Init` creates `providers/` beside a custom `--config`, while [status/provider loading](cmd/status.go) scans only `$HOME/.c4/providers`. | One documented, tested provider-directory rule that works with custom config paths. |
 | Correct `detect --apply` help text | [`cmd/detect.go`](cmd/detect.go) says it generates `c4.toml` entries, but implementation writes only scaffold exec-provider YAML. | Help, output, docs, and implementation describe the same behavior. |
@@ -51,7 +50,7 @@ These items are directional rather than committed. Each needs framework-specific
 | --- | --- | --- |
 | Non-Linux process identity | Token verification and root-use checks inspect Linux `/proc`; unsupported platforms fail closed. | Platform-specific identity proof or a documented reduced-capability mode, without weakening Linux behavior. |
 | Broader secret-handling options | The Mythic secret is stored in a private TOML file; there is no keyring integration. | Threat-model first, then consider OS keyring or external secret references without logging or command-line exposure. |
-| Safer exec-provider linting | YAML is trusted local shell configuration; mistakes are found at runtime. | `c4 provider validate`-style diagnostics for schema, executable resolution, health reachability, unsafe placeholders, and state-file conflicts. |
+| Safer exec-provider linting | YAML is trusted local shell configuration. Schema, names, shell syntax, and simple executable resolution have partial runtime checks, but there is no upfront end-to-end diagnostic command. | `c4 provider validate`-style diagnostics for schema, executable resolution, health reachability, unsafe placeholders, and state-file conflicts. |
 | Structured lifecycle audit trail | Operational evidence is spread across stderr logs, Docker state, process state, and provider logs. | Optional local audit events for deploy/stop/destroy/purge decisions, with secrets redacted. |
 
 ## Explicit non-goals

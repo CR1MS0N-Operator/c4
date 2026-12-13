@@ -19,9 +19,9 @@ Separate three operations:
 
 Deletion fails closed when ownership cannot be proven:
 
-- Mythic checks running and stopped container mounts before offering deletion and again after confirmation.
+- Mythic checks running and stopped container mounts before offering deletion and again after confirmation, and refuses broad operating-system, credential, configuration, personal-data, or container-runtime locations.
 - Adaptix destroys Compose objects but leaves source checkout and `server-dist`; ambiguous volumes are reported rather than removed.
-- Sliver refuses broad roots and skips purge while a live process advertises the root through `SLIVER_ROOT_DIR`.
+- Sliver refuses broad roots and fails closed while a live process may use an overlapping root through `SLIVER_ROOT_DIR` or Sliver's passwd-home `.sliver` default.
 - Exec-provider destroy stops work but does not remove YAML, source checkouts, or framework data.
 
 ## Consequences
@@ -43,4 +43,4 @@ Costs:
 - Mythic teardown and purge checks are in [`cmd/destroy.go`](../../cmd/destroy.go) and [`pkg/mythic/lifecycle.go`](../../pkg/mythic/lifecycle.go).
 - Adaptix teardown semantics are in [`pkg/adaptix/provider.go`](../../pkg/adaptix/provider.go).
 - Sliver root validation and purge checks are in [`pkg/sliver/provider.go`](../../pkg/sliver/provider.go) and [`cmd/sliver.go`](../../cmd/sliver.go).
-- Tests cover force behavior, revalidated inventory, declined/EOF purge answers, mounted data, post-confirmation rechecks, blank paths, symlink resolution, retired volumes, and external-volume preservation in `cmd/destroy_test.go`.
+- Tests cover force behavior, revalidated inventory, declined/EOF purge answers, mounted data, broad-location refusal, post-confirmation rechecks, blank paths, symlink resolution, retired volumes, and external-volume preservation in `cmd/destroy_test.go`.

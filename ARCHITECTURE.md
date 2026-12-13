@@ -26,7 +26,7 @@ flowchart LR
     subgraph host[Operator host]
         cli --> configfile["~/.c4/c4.toml"]
         cli --> providersdir["~/.c4/providers/*.yaml"]
-        cli --> statefiles["pid/log state files"]
+        cli --> statefiles["pid/lock/log state files"]
         cli --> dockercli["docker compose CLI"]
         cli --> procfs["Linux /proc<br/>process identity checks"]
     end
@@ -62,7 +62,7 @@ cmd/                  CLI commands (Cobra)
 └── term_*.go         Platform-specific terminal handling
 
 pkg/                  Core libraries
-├── provider/         Provider interface and shared types
+├── provider/         Provider interface, shared types, and path/name/shell helpers
 ├── mythic/           Mythic API provider and Compose lifecycle
 ├── adaptix/          AdaptixC2 lifecycle provider
 ├── sliver/           Sliver daemon lifecycle provider
@@ -113,7 +113,7 @@ flowchart TD
 
     cli -->|Exec deploy/destroy/status| execp["pkg/execprovider"]
     execp --> shell["Configured shell commands<br/>Havoc/custom YAML"]
-    execp --> statefiles["pid/log files<br/>provider directory"]
+    execp --> statefiles["pid/lock/log files<br/>provider directory"]
 
     cli -->|Sliver lifecycle/status| sliver["pkg/sliver"]
     sliver --> daemon["sliver-server daemon<br/>SLIVER_ROOT_DIR instance root"]
@@ -144,7 +144,7 @@ Mythic and AdaptixC2 both use Compose, but they do not have identical semantics.
 
 ### Process-backed providers
 
-Sliver and exec providers share the process-supervision mechanism in `pkg/execprovider`:
+Sliver and exec providers share the process-supervision mechanism in `pkg/execprovider`. Deploy and destroy serialize through an advisory lifecycle lock before mutating process state:
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +189,7 @@ flowchart TD
 - An explicitly named project with no local Compose objects is `Not deployed` even if the configured endpoint is healthy.
 - Listener, callback, and payload-list commands use the API provider; `payload generate` is present but returns `not yet implemented`.
 
-`pkg/graphql` sends `x-hasura-admin-secret`, verifies TLS by default, permits exactly one trust override (`ca_file`, `cert_fingerprint`, or `insecure_skip_verify`), requires at least TLS 1.2, and refuses cross-origin redirects.
+`pkg/graphql` sends `x-hasura-admin-secret`, verifies TLS by default, permits exactly one trust override (`ca_file`, `cert_fingerprint`, or `insecure_skip_verify`), requires at least TLS 1.2, and refuses cross-origin redirects. Responses are size-bounded, and server-controlled error text is truncated and stripped of terminal control characters before being returned to the CLI.
 
 ## Data-destruction boundary
 
@@ -203,7 +203,7 @@ sequenceDiagram
     Op->>CLI: destroy mythic [--force]
     CLI->>Docker: inventory selected project
     alt no project objects
-        CLI-->>Op: fail; nothing destroyed
+        CLI-->>Op: fail — nothing destroyed
     else project objects exist
         CLI->>Docker: compose down -v after confirmation rules
         CLI->>Docker: inspect running and stopped mounts
@@ -229,11 +229,11 @@ flowchart TD
     execs --> wrappers[Exec provider instances]
 
     native --> composestate["Docker labels/containers/volumes"]
-    native --> processstate["Sliver pid/log/root state"]
-    wrappers --> execstate["Exec pid/log state beside YAML"]
+    native --> processstate["Sliver pid/lock/log/root state"]
+    wrappers --> execstate["Exec pid/lock/log state beside YAML"]
 ```
 
-Configuration is trusted local operator input. It is not a plugin sandbox: exec-provider commands execute through a shell by design. The security boundary is therefore file ownership, explicit operator control, careful permissions, and fail-closed lifecycle cleanup rather than command sandboxing.
+Configuration is trusted local operator input. It is not a plugin sandbox: exec-provider commands execute through a shell by design. The security boundary is therefore file ownership, explicit operator control, private config/state permissions, validated provider and instance names, and fail-closed lifecycle cleanup rather than command sandboxing.
 
 ## Status and output model
 
@@ -291,11 +291,12 @@ The detailed rationale lives in ADRs:
 
 The test suite is strongest where lifecycle mistakes are expensive:
 
-- config write permissions, symlink behavior, and special-file refusal;
-- GraphQL TLS trust, fingerprinting, redirects, and error classification;
-- Compose project inventory, mount overlap, external volumes, and retired-volume ownership;
-- exec-provider deploy rollback, environment scrubbing, stale/unverifiable groups, and teardown proof;
-- Sliver root resolution, instance overlap, broad-root refusal, and root-use checks;
+- config write permissions, private-directory enforcement, symlink behavior, and special-file refusal;
+- GraphQL TLS trust, fingerprinting, redirects, response limits, sanitization, and error classification;
+- Compose project inventory, mount overlap, external volumes, interpolation fallback, and retired-volume ownership;
+- exec-provider schema/name validation, shell parsing, lifecycle locking, deploy rollback, environment scrubbing, stale/unverifiable groups, special log targets, and teardown proof;
+- Sliver root resolution, instance overlap, broad-root refusal, process-state classification, and root-use checks;
+- portable instance names, filesystem path resolution, purge-root rejection, and shell quoting helpers;
 - terminal output sanitization.
 
 When changing lifecycle behavior, tests should model the unsafe boundary directly rather than only asserting command construction.

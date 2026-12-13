@@ -17,7 +17,7 @@ Verify TLS by default and require the operator to choose exactly one explicit tr
 - `ca_file` supplies a PEM trust bundle;
 - `insecure_skip_verify` disables verification as an explicit risk acceptance.
 
-TLS uses at least TLS 1.2. Cross-origin redirects are refused so `x-hasura-admin-secret` is not forwarded to another origin. The admin secret is read from `c4.toml`; the error text that mentions `C4_MYTHIC_HASURA_SECRET` does not describe a currently wired environment override.
+TLS uses at least TLS 1.2. Cross-origin redirects are refused so `x-hasura-admin-secret` is not forwarded to another origin. Responses are size-bounded, and server-controlled error text is truncated and sanitized before display. The admin secret is read only from `c4.toml`; no environment-variable override is wired in.
 
 ## Consequences
 
@@ -35,7 +35,7 @@ Costs:
 
 ## Evidence
 
-- TLS option construction, fingerprint verification, redirect refusal, and error classification are in [`pkg/graphql/client.go`](../../pkg/graphql/client.go).
+- TLS option construction, fingerprint verification, redirect refusal, response bounds, sanitization, and error classification are in [`pkg/graphql/client.go`](../../pkg/graphql/client.go).
 - TLS configuration fields are in [`pkg/config/config.go`](../../pkg/config/config.go).
 - TLS verification, rejected option combinations, and redirect behavior are tested in `pkg/graphql/client_test.go`.
 - Secret handling and private config permissions are tested in `pkg/config/config_test.go`.
