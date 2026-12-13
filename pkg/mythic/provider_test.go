@@ -56,7 +56,7 @@ func TestConnectRefusesUntrustedCert(t *testing.T) {
 	defer srv.Close()
 
 	cfg := config.C2Config{Host: "127.0.0.1", APIPort: port(t, srv), HasuraSecret: "s", SSL: true}
-	if err := NewMythicProvider("mythic", cfg).Connect(context.Background()); err == nil {
+	if err := newMythicProviderWithCompose("mythic", cfg, nil).Connect(context.Background()); err == nil {
 		t.Fatal("connected to a server with an untrusted certificate")
 	}
 	if hits.Load() != 0 {
@@ -76,7 +76,7 @@ func TestConnectServerPortFallback(t *testing.T) {
 	t.Run("off by default", func(t *testing.T) {
 		cfg := base
 		cfg.ServerPort = port(t, plain)
-		if err := NewMythicProvider("mythic", cfg).Connect(context.Background()); err == nil {
+		if err := newMythicProviderWithCompose("mythic", cfg, nil).Connect(context.Background()); err == nil {
 			t.Fatal("connected without server_port_fallback")
 		}
 		if plainHits.Load() != 0 {
@@ -88,7 +88,7 @@ func TestConnectServerPortFallback(t *testing.T) {
 		cfg := base
 		cfg.ServerPort = port(t, plain)
 		cfg.ServerPortFallback = true
-		if err := NewMythicProvider("mythic", cfg).Connect(context.Background()); err == nil {
+		if err := newMythicProviderWithCompose("mythic", cfg, nil).Connect(context.Background()); err == nil {
 			t.Fatal("connected to a plain-HTTP backend with ssl = true")
 		}
 		if plainHits.Load() != 0 {
@@ -100,7 +100,7 @@ func TestConnectServerPortFallback(t *testing.T) {
 		cfg := base
 		cfg.ServerPort = port(t, tlsSrv)
 		cfg.ServerPortFallback = true
-		if err := NewMythicProvider("mythic", cfg).Connect(context.Background()); err != nil {
+		if err := newMythicProviderWithCompose("mythic", cfg, nil).Connect(context.Background()); err != nil {
 			t.Fatalf("fallback: %v", err)
 		}
 		if tlsHits.Load() == 0 {
@@ -115,7 +115,7 @@ func TestHealthReusesConnectProbeOnce(t *testing.T) {
 	defer srv.Close()
 
 	cfg := config.C2Config{Host: "127.0.0.1", APIPort: port(t, srv), HasuraSecret: "s", SSL: false}
-	p := NewMythicProvider("mythic", cfg)
+	p := newMythicProviderWithCompose("mythic", cfg, nil)
 	if err := p.Connect(context.Background()); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestHealthIgnoresStaleConnectProbe(t *testing.T) {
 	defer srv.Close()
 
 	cfg := config.C2Config{Host: "127.0.0.1", APIPort: port(t, srv), HasuraSecret: "s", SSL: false}
-	p := NewMythicProvider("mythic", cfg)
+	p := newMythicProviderWithCompose("mythic", cfg, nil)
 	if err := p.Connect(context.Background()); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}

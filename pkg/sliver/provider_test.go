@@ -57,10 +57,10 @@ func TestInstanceConfigIsolatesNamedInstances(t *testing.T) {
 		RootDir: "/tmp/sliver-root",
 		LogPath: "/tmp/sliver-root/sliver-server.log",
 	}
-	if got := InstanceConfig(base, DefaultName); got != base {
+	if got, _ := InstanceConfigWithBase(base, DefaultName); got != base {
 		t.Errorf("default instance config changed: %+v", got)
 	}
-	got := InstanceConfig(base, "redteam")
+	got, _ := InstanceConfigWithBase(base, "redteam")
 	if got.RootDir != base.RootDir+"-redteam" {
 		t.Errorf("custom root = %q", got.RootDir)
 	}
@@ -313,7 +313,7 @@ func TestNamedInstanceRejectsSymlinkOutsideExpectedRoot(t *testing.T) {
 	base := t.TempDir()
 	cfg := testConfig(t)
 	cfg.RootDir = filepath.Join(base, "sliver")
-	inst := InstanceConfig(cfg, "redteam")
+	inst, _ := InstanceConfigWithBase(cfg, "redteam")
 	outside := filepath.Join(base, "outside")
 	if err := os.MkdirAll(outside, 0o700); err != nil {
 		t.Fatal(err)
@@ -335,7 +335,7 @@ func TestNamedInstanceRejectsRootReplacedBySymlinkAfterValidation(t *testing.T) 
 	base := t.TempDir()
 	cfg := testConfig(t)
 	cfg.RootDir = filepath.Join(base, "sliver")
-	inst := InstanceConfig(cfg, "redteam")
+	inst, _ := InstanceConfigWithBase(cfg, "redteam")
 	if err := os.MkdirAll(inst.RootDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

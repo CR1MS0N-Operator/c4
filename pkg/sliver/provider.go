@@ -33,19 +33,13 @@ type Provider struct {
 	deriveLog      bool
 }
 
-// InstanceConfig derives a config for one named instance. The default instance
-// uses root_dir directly. Custom instances use a disjoint sibling directory
-// formed by suffixing the instance name, so purging the default instance can
-// never recursively remove a named instance.
-func InstanceConfig(base config.SliverConfig, name string) config.SliverConfig {
-	cfg, _ := InstanceConfigWithBase(base, name)
-	return cfg
-}
-
-// InstanceConfigWithBase is InstanceConfig plus the canonical default root used
-// as the containment boundary for the named instance. Resolving the base before
-// derivation keeps terminal "." elements and symlinks from nesting one instance
-// inside another.
+// InstanceConfigWithBase derives a config for one named instance and returns
+// the canonical default root used as the containment boundary for the named
+// instance. The default instance uses root_dir directly. Custom instances use a
+// disjoint sibling directory formed by suffixing the instance name, so purging
+// the default instance can never recursively remove a named instance. Resolving
+// the base before derivation keeps terminal "." elements and symlinks from
+// nesting one instance inside another.
 func InstanceConfigWithBase(base config.SliverConfig, name string) (config.SliverConfig, string) {
 	baseRoot := base.RootDir
 	if filepath.IsAbs(base.RootDir) {
