@@ -95,6 +95,25 @@ func TestSanitizeFieldReplacesControlChars(t *testing.T) {
 	}
 }
 
+func TestSanitizeFieldBoundsServerControlledText(t *testing.T) {
+	long := strings.Repeat("x", maxTerminalFieldRunes+1)
+	out := sanitizeField(long)
+	if !strings.HasPrefix(out, strings.Repeat("x", maxTerminalFieldRunes)) || !strings.HasSuffix(out, "…[truncated]") {
+		t.Fatalf("long field not bounded safely: len=%d suffix=%q", len(out), out[len(out)-20:])
+	}
+	if len([]rune(out)) > maxTerminalFieldRunes+len([]rune("…[truncated]")) {
+		t.Fatalf("bounded field still too long: %d runes", len([]rune(out)))
+	}
+}
+
+func TestSanitizeErrorAllowsMoreDiagnosticTextThanAField(t *testing.T) {
+	long := strings.Repeat("x", maxTerminalFieldRunes+1)
+	out := sanitizeError(long)
+	if strings.Contains(out, "[truncated]") {
+		t.Fatalf("diagnostic-length error unexpectedly truncated: %q", out)
+	}
+}
+
 func TestSanitizeFieldNeutralizesRawC1Bytes(t *testing.T) {
 	// A raw 0x9b byte (8-bit CSI) is invalid UTF-8 and must not survive.
 	out := sanitizeField("f\x9b2J")

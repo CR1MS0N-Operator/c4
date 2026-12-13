@@ -100,6 +100,56 @@ func TestTLSOptionsRejected(t *testing.T) {
 	}
 }
 
+func TestServerErrorTextIsSanitized(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errors":[{"message":"bad\u001b[2J"}]}`))
+	}))
+	defer srv.Close()
+
+	err := do(t, srv.URL, TLSOptions{})
+	if err == nil {
+		t.Fatal("GraphQL error response must be an error")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Fatalf("server-controlled escape survived in error: %q", err)
+	}
+}
+
+func TestHTTPErrorTextIsSanitizedAndBounded(t *testing.T) {
+	longEscapePayload := strings.Repeat("x\x1b[2J", 2000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(longEscapePayload))
+	}))
+	defer srv.Close()
+
+	err := do(t, srv.URL, TLSOptions{})
+	if err == nil {
+		t.Fatal("HTTP error response must be an error")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Fatalf("server-controlled escape survived in error: %q", err)
+	}
+	if len(err.Error()) > maxGraphQLErrorBytes+256 {
+		t.Fatalf("server-controlled error text was not bounded: %d bytes", len(err.Error()))
+	}
+}
+
+func TestGraphQLResponseSizeIsBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", maxGraphQLResponseBytes+1)))
+	}))
+	defer srv.Close()
+
+	err := do(t, srv.URL, TLSOptions{})
+	if err == nil {
+		t.Fatal("oversized GraphQL response must be an error")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized response error = %v", err)
+	}
+}
+
 func TestRedirects(t *testing.T) {
 	var otherSeen, sameSeen []string
 	other := httptest.NewServer(okHandler(&otherSeen))

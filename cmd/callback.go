@@ -49,7 +49,7 @@ func listMythicCallbacks() error {
 		return fmt.Errorf("config not loaded")
 	}
 	if rootConfig.Mythic.HasuraSecret == "" {
-		return fmt.Errorf("hasura_secret not configured — set in c4.toml or C4_MYTHIC_HASURA_SECRET env var")
+		return fmt.Errorf("hasura_secret not configured — set it with c4 config set mythic.hasura_secret")
 	}
 
 	p, err := configuredMythicProvider("mythic")

@@ -17,6 +17,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/CR1MS0N-Operator/c4/pkg/terminal"
 )
 
 // Client is a lightweight GraphQL client configured for Mythic's Hasura API.
@@ -137,6 +139,27 @@ func parseFingerprint(s string) ([]byte, error) {
 	return raw, nil
 }
 
+const (
+	// maxGraphQLResponseBytes caps decompressed responses from the C2 server.
+	// The server is a remote provider, not a trusted local process, so an
+	// unbounded body must not be able to exhaust CLI memory.
+	maxGraphQLResponseBytes = 10 << 20
+	// maxGraphQLErrorBytes caps server-controlled text copied into an error.
+	maxGraphQLErrorBytes = 4096
+)
+
+func sanitizeErrorText(s string) string {
+	truncated := len(s) > maxGraphQLErrorBytes
+	if truncated {
+		s = s[:maxGraphQLErrorBytes]
+	}
+	s = terminal.Sanitize(s)
+	if truncated {
+		s += "…[truncated]"
+	}
+	return s
+}
+
 // Do executes a GraphQL query and unmarshals the response into the provided value.
 // Untrusted values must be passed in variables, never formatted into query.
 // The response value should be a pointer to a struct matching the GraphQL response shape.
@@ -179,13 +202,16 @@ func (c *Client) Do(ctx context.Context, query string, variables map[string]any,
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGraphQLResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
+	if len(raw) > maxGraphQLResponseBytes {
+		return fmt.Errorf("response from %s exceeds %d byte limit", c.endpoint, maxGraphQLResponseBytes)
+	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d from %s: %s", resp.StatusCode, c.endpoint, string(raw))
+		return fmt.Errorf("unexpected status %d from %s: %s", resp.StatusCode, c.endpoint, sanitizeErrorText(string(raw)))
 	}
 
 	// Check for GraphQL-level errors
@@ -197,13 +223,13 @@ func (c *Client) Do(ctx context.Context, query string, variables map[string]any,
 	if err := json.Unmarshal(raw, &gqlResp); err == nil && len(gqlResp.Errors) > 0 {
 		msgs := make([]string, len(gqlResp.Errors))
 		for i, e := range gqlResp.Errors {
-			msgs[i] = e.Message
+			msgs[i] = sanitizeErrorText(e.Message)
 		}
 		return fmt.Errorf("graphql error(s): %s", strings.Join(msgs, "; "))
 	}
 
 	if err := json.Unmarshal(raw, response); err != nil {
-		return fmt.Errorf("unmarshal response: %w\nraw: %s", err, string(raw))
+		return fmt.Errorf("unmarshal response: %w\nraw: %s", err, sanitizeErrorText(string(raw)))
 	}
 
 	return nil

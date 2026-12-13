@@ -13,6 +13,7 @@ import (
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/graphql"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
+	"github.com/CR1MS0N-Operator/c4/pkg/terminal"
 )
 
 // MythicProvider implements the provider.Provider interface for Mythic.
@@ -88,7 +89,7 @@ func (p *MythicProvider) Connect(ctx context.Context) error {
 }
 
 func (p *MythicProvider) warnf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "warning: mythic: "+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "warning: mythic: %s\n", terminal.Sanitize(fmt.Sprintf(format, args...)))
 }
 
 func isLoopback(host string) bool {

@@ -23,7 +23,7 @@ func getMythicProvider() (*mythic.MythicProvider, error) {
 
 func connectMythicProvider(ctx context.Context, p *mythic.MythicProvider) error {
 	if rootConfig.Mythic.HasuraSecret == "" {
-		return fmt.Errorf("hasura_secret not configured — set in c4.toml or C4_MYTHIC_HASURA_SECRET env var")
+		return fmt.Errorf("hasura_secret not configured — set it with c4 config set mythic.hasura_secret")
 	}
 	return p.Connect(ctx)
 }
@@ -126,7 +126,7 @@ func startMythicListener(name string) error {
 		return fmt.Errorf("failed to start listener %q: %w", name, err)
 	}
 
-	fmt.Printf("Listener %q (ID: %s) started\n", result.Name, result.ID)
+	fmt.Printf("Listener %q (ID: %s) started\n", sanitizeField(result.Name), sanitizeField(result.ID))
 	return nil
 }
 
