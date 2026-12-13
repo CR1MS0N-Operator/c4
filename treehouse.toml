@@ -2,22 +2,18 @@
 #
 # Bead: c4-0mn (P0 dispatch isolation; exec:dsh worker lane, 2026-10-19).
 # Pattern copied from the vault's treehouse.toml (bead ai-lab-vault-f6yz):
-# the pool root and max_trees are DECLARED, not inferred from $HOME or from a
-# stray TREEHOUSE_ROOT, so a dispatched worker always leases a predictable slot
-# and a stale feature branch cannot silently become the cut point.
+# pool size and base branch are DECLARED so a dispatched worker always leases a
+# predictable slot and a stale feature branch cannot silently become the cut point.
 #
 # Runbook + fail-closed matrix: ai-lab-vault/.dsh-work/phase-a/egress/DISPATCH-ISOLATION.md
-# This repo previously had NO config and treehouse still provisioned a pool on
-# demand (~/.treehouse/c4-627598); this file makes that pool explicit.
+# The pool root is deliberately unset: treehouse's default is the invoking
+# user's $HOME/.treehouse, which keeps this repository reproducible across
+# machines. If HOME cannot be resolved, acquisition fails instead of silently
+# moving the pool. Operators can still use --root or TREEHOUSE_ROOT for a
+# machine-specific override without committing one here.
 
 # Explicit pool size. Slots are pre-warmed; 16 matches the vault's pool.
 max_trees = 16
-
-# Explicit pool root. treehouse places slots under {root}/.treehouse/, so this
-# resolves to /home/cr1ms0n/.treehouse/c4-627598/{slot}/c4 — the pool the fleet
-# already uses (firstmate fm/c4-t21 is leased in slot 1). Written explicitly so
-# an environment change (or an unset HOME in a unit) cannot move the pool.
-root = "/home/cr1ms0n"
 
 # base_branch = "main": deliberate, because main is this repository's real trunk
 # and it is CURRENT.
