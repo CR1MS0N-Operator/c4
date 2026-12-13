@@ -32,10 +32,10 @@ From the c4 repository root:
 
 ```bash
 "$SECSCAN" scan .
-"$SECSCAN" scan -format json -out /tmp/c4-secscan.json .
+"$SECSCAN" scan -format json -out "$SECSCAN_DIR/c4-secscan.json" .
 ```
 
-Flags go before the directory. Exit status is `0` for pass, `1` for findings at or above the configured threshold, and `2` when the scan could not run. Exit `2` is a scan failure to fix, never a pass.
+`mktemp -d` creates `$SECSCAN_DIR` private to the operator, so reports written there are not world-readable. Flags go before the directory. Exit status is `0` for pass, `1` for findings at or above the configured threshold, and `2` when the scan could not run. Exit `2` is a scan failure to fix, never a pass.
 
 `secscan rules` lists the active rule set. See the upstream [security-scanning documentation](https://github.com/CR1MS0N-Operator/.github/blob/main/docs/security-scanning.md) for rule semantics and report formats.
 
