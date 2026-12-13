@@ -181,6 +181,25 @@ func (p *MythicProvider) Status(ctx context.Context) (*LifecycleStatus, error) {
 	}, nil
 }
 
+// lookupProjectInventory reads the container and volume inventory that
+// decides whether teardown has work to do. The Docker daemon queries are
+// independent, so they run concurrently; callers still report container
+// errors before volume errors as they did when the lookups were serial.
+func lookupProjectInventory(ctx context.Context, backend composeBackend, name string) (containers, volumes []string, containerErr, volumeErr error) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		containers, containerErr = backend.ProjectContainers(ctx, name)
+	}()
+	go func() {
+		defer wg.Done()
+		volumes, volumeErr = backend.ProjectVolumes(ctx, name)
+	}()
+	wg.Wait()
+	return containers, volumes, containerErr, volumeErr
+}
+
 // Destroy tears down the Mythic Compose project (containers, networks and
 // named volumes) for this provider's instance name.
 func (p *MythicProvider) Destroy(ctx context.Context) error {
@@ -190,17 +209,35 @@ func (p *MythicProvider) Destroy(ctx context.Context) error {
 	}
 	// docker compose exits zero even when the project does not exist, so
 	// verify there is something to destroy instead of a silent no-op.
-	containers, err := backend.ProjectContainers(ctx, p.name)
-	if err != nil {
-		return fmt.Errorf("check mythic compose project %q: %w", p.name, err)
+	containers, volumes, containerErr, volumeErr := lookupProjectInventory(ctx, backend, p.name)
+	if containerErr != nil {
+		return fmt.Errorf("check mythic compose project %q: %w", p.name, containerErr)
 	}
-	volumes, err := backend.ProjectVolumes(ctx, p.name)
-	if err != nil {
-		return fmt.Errorf("check mythic compose project %q volumes: %w", p.name, err)
+	if volumeErr != nil {
+		return fmt.Errorf("check mythic compose project %q volumes: %w", p.name, volumeErr)
 	}
 	if len(containers) == 0 && len(volumes) == 0 {
 		return fmt.Errorf("no compose project %q found (nothing was destroyed)", p.name)
 	}
+	return p.destroy(ctx, backend, localPath)
+}
+
+// DestroyAfterStatus tears down using a positive Status result the caller
+// has just obtained. It exists for noninteractive flows that already paid
+// for the inventory check; use Destroy when confirmation or another delay
+// may have made that status stale.
+func (p *MythicProvider) DestroyAfterStatus(ctx context.Context, status *LifecycleStatus) error {
+	backend, localPath, err := p.backendForComposeFile()
+	if err != nil {
+		return err
+	}
+	if status == nil || !status.Exists() {
+		return fmt.Errorf("no compose project %q found (nothing was destroyed)", p.name)
+	}
+	return p.destroy(ctx, backend, localPath)
+}
+
+func (p *MythicProvider) destroy(ctx context.Context, backend composeBackend, localPath string) error {
 	if err := backend.Down(ctx, p.name, localPath, true); err != nil {
 		return fmt.Errorf("destroy mythic compose project %q: %w", p.name, err)
 	}
