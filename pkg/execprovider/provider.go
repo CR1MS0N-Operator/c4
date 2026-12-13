@@ -371,6 +371,45 @@ func (p *Provider) trackedGroup() (pgid int, state string, err error) {
 	}
 }
 
+// openProviderLog opens path for append and tightens it only when it is a
+// regular file. A null device is a supported output sink and must not be
+// chmodded; other special files are rejected rather than handed to a child as
+// if they were logs.
+func openProviderLog(path string) (*os.File, error) {
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() && !isNullDevice(info) {
+		return nil, fmt.Errorf("log destination is a non-regular file (%s)", info.Mode().Type())
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if info.Mode().IsRegular() {
+		if err := file.Chmod(0o600); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("secure regular log file: %w", err)
+		}
+		return file, nil
+	}
+	if !isNullDevice(info) {
+		_ = file.Close()
+		return nil, fmt.Errorf("log destination is a non-regular file (%s)", info.Mode().Type())
+	}
+	return file, nil
+}
+
+func isNullDevice(info os.FileInfo) bool {
+	nullInfo, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(info, nullInfo)
+}
+
 // Deploy starts the configured start command detached: it runs in its own
 // process group with output appended to the provider's log file, and its
 // process group id plus a random identity token are recorded in a pid file
@@ -416,10 +455,7 @@ func (p *Provider) Deploy(_ context.Context) error {
 			return fmt.Errorf("%s: create log directory: %w", p.name, err)
 		}
 	}
-	if err := os.Chmod(logPath, 0o600); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("%s: secure log file %q: %w", p.name, logPath, err)
-	}
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logFile, err := openProviderLog(logPath)
 	if err != nil {
 		return fmt.Errorf("%s: open log file %q: %w", p.name, logPath, err)
 	}

@@ -291,6 +291,56 @@ func TestKillProcessGroupSucceedsWhenTerminateClearsGroup(t *testing.T) {
 	}
 }
 
+func TestDeployNullLogDoesNotChangeDeviceMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell and null device path")
+	}
+	before, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Skipf("null device unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "svc.yaml")
+	if err := os.WriteFile(cfgPath, []byte("type: exec\nname: \"svc\"\nstart: \"sleep 30\"\ntimeout: 5\nlog_path: \""+os.DevNull+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(*cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy with null log sink: %v", err)
+	}
+	defer func() { _ = p.Destroy(context.Background()) }()
+	after, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() {
+		t.Fatalf("null device mode changed from %v to %v", before.Mode(), after.Mode())
+	}
+	if err := p.Destroy(context.Background()); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+}
+
+func TestOpenProviderLogRejectsUnsupportedDevice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix device path")
+	}
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("/dev/zero unavailable")
+	}
+	file, err := openProviderLog("/dev/zero")
+	if err == nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Fatal("accepted unsupported character device as a log sink")
+	}
+}
+
 func TestProvider_NameType(t *testing.T) {
 	cfg := ExecConfig{Name: "my-c2"}
 	p := New(cfg)

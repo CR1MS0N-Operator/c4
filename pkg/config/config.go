@@ -360,7 +360,10 @@ func EnsurePrivateFile(path string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("config file %q is not a regular file", path)
 	}
-	if info.Mode().Perm() == FileMode {
+	// Any mode with no group/other access is already confidential. In
+	// particular, an owner-read-only 0400 file may live on a read-only mount;
+	// requiring exactly 0600 would make even config view fail there.
+	if info.Mode().Perm()&0o077 == 0 {
 		return nil
 	}
 	if err := os.Chmod(path, FileMode); err != nil {
@@ -398,8 +401,36 @@ func EnsurePrivateDir(dir string) error {
 	return nil
 }
 
+// isDefaultStateDir reports whether dir is the actual ~/.c4 state directory,
+// rather than an unrelated custom directory that happens to have the same base
+// name. The inode comparison covers a home path reached through a symlink when
+// both directories already exist.
+func isDefaultStateDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	defaultDir, err := filepath.Abs(filepath.Join(home, ".c4"))
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	if absDir == defaultDir {
+		return true
+	}
+	info, err := os.Stat(absDir)
+	if err != nil {
+		return false
+	}
+	defaultInfo, err := os.Stat(defaultDir)
+	return err == nil && os.SameFile(info, defaultInfo)
+}
+
 // Init creates a default config file at the given path if it does not exist.
-// Also creates the ~/.c4/providers/ directory for exec provider YAML configs.
+// Also creates the providers/ directory for exec provider YAML configs.
 func Init(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("config already exists at %q", path)
@@ -414,7 +445,7 @@ func Init(path string) error {
 	// exists: a group-writable parent lets another local user replace c4.toml
 	// or provider YAML by rename. Custom config parents are left to the
 	// operator rather than chmodding an arbitrary shared directory.
-	if filepath.Base(dir) == ".c4" {
+	if isDefaultStateDir(dir) {
 		if err := EnsurePrivateDir(dir); err != nil {
 			return err
 		}

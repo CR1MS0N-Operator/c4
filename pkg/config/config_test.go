@@ -93,6 +93,22 @@ func TestEnsurePrivateFileTightensExistingConfig(t *testing.T) {
 	}
 }
 
+func TestEnsurePrivateFilePreservesOwnerReadOnlyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c4.toml")
+	if err := os.WriteFile(path, []byte("[mythic]\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateFile(path); err != nil {
+		t.Fatalf("EnsurePrivateFile: %v", err)
+	}
+	if got := mode(t, path); got != 0o400 {
+		t.Fatalf("private read-only file mode = %o, want unchanged 400", got)
+	}
+}
+
 func TestEnsurePrivateDirTightensExistingDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "providers")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -147,7 +163,9 @@ func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 }
 
 func TestInitTightensPreexistingDefaultDirectory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), ".c4")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".c4")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +177,25 @@ func TestInitTightensPreexistingDefaultDirectory(t *testing.T) {
 	}
 	if got := mode(t, dir); got != 0o700 {
 		t.Fatalf("default config dir mode = %o, want 700", got)
+	}
+}
+
+func TestInitDoesNotTightenCustomDirNamedC4(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".c4")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(dir, "operator.toml")); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := mode(t, dir); got != 0o750 {
+		t.Fatalf("custom config dir mode changed to %o", got)
+	}
+	if got := mode(t, filepath.Join(dir, "providers")); got != 0o700 {
+		t.Fatalf("providers mode = %o, want 700", got)
 	}
 }
 

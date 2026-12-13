@@ -16,7 +16,7 @@ func ResolveFilesystemPath(path string) (string, error) {
 		return "", fmt.Errorf("path must not be empty")
 	}
 	if !filepath.IsAbs(path) {
-		abs, err := filepath.Abs(path)
+		abs, err := makeAbsoluteFilesystemPath(path)
 		if err != nil {
 			return "", err
 		}

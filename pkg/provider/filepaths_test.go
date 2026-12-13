@@ -60,6 +60,52 @@ func TestResolveFilesystemPathUsesKernelOrderForSymlinkBeforeParent(t *testing.T
 	}
 }
 
+func TestResolveFilesystemPathUsesKernelOrderForRelativeInput(t *testing.T) {
+	requireSymlinkSupport(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses the volume-aware platform resolver")
+	}
+	base := t.TempDir()
+	tools := filepath.Join(base, "tools")
+	releases := filepath.Join(base, "releases")
+	release := filepath.Join(releases, "r1")
+	for _, dir := range []string{
+		tools,
+		release,
+		filepath.Join(releases, "data"),
+		filepath.Join(tools, "data"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(release, filepath.Join(tools, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tools); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(oldwd); err != nil {
+			t.Errorf("restore cwd: %v", err)
+		}
+	}()
+
+	got, err := ResolveFilesystemPath("link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(releases, "data")
+	if got != want {
+		t.Fatalf("relative path resolved lexically to the wrong tree: got %q, want %q", got, want)
+	}
+}
+
 func TestResolveFilesystemPathRejectsMissingComponentBeforeParent(t *testing.T) {
 	base := t.TempDir()
 	missing := filepath.Join(base, "missing")
