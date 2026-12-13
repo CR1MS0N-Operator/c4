@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -245,5 +247,52 @@ func TestRunHealthChecksConcurrentAndOrdered(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("health checks did not finish")
+	}
+}
+
+func TestLoadExecProvidersReturnsValidConfigsAlongsideInvalidOnes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	providersDir := filepath.Join(home, ".c4", "providers")
+	if err := os.MkdirAll(providersDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	valid := []byte("type: exec\nname: worker\nstart: /bin/true\n")
+	if err := os.WriteFile(filepath.Join(providersDir, "worker.yaml"), valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(providersDir, "broken.yaml"), []byte("type: invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	providers, err := loadExecProviders()
+	if err == nil {
+		t.Fatal("invalid provider YAML must still be reported")
+	}
+	if len(providers) != 1 || providers[0].Name() != "worker" {
+		t.Fatalf("valid provider was discarded with the invalid one: %#v", providers)
+	}
+}
+
+func TestLoadExecProvidersTightensExistingDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	providersDir := filepath.Join(home, ".c4", "providers")
+	if err := os.MkdirAll(providersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(providersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := loadExecProviders(); err != nil {
+		t.Fatalf("loadExecProviders: %v", err)
+	}
+	info, err := os.Stat(providersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("providers dir mode = %o, want 700", got)
 	}
 }

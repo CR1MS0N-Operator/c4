@@ -134,6 +134,28 @@ func TestConnectRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestDeployTightensExistingSliverRoot(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.MkdirAll(cfg.RootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.RootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := NewProvider(DefaultName, cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Destroy(context.Background()) })
+	info, err := os.Stat(cfg.RootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("root mode = %o, want 700", got)
+	}
+}
+
 func TestSliverProcessLifecycle(t *testing.T) {
 	cfg := testConfig(t)
 	p := NewProvider(DefaultName, cfg)

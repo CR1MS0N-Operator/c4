@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -79,6 +80,53 @@ func TestSetRejectsUnreadableConfig(t *testing.T) {
 	}
 }
 
+func TestEnsurePrivateFileTightensExistingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c4.toml")
+	if err := os.WriteFile(path, []byte("[mythic]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateFile(path); err != nil {
+		t.Fatalf("EnsurePrivateFile: %v", err)
+	}
+	if got := mode(t, path); got != 0o600 {
+		t.Fatalf("file mode = %o, want 600", got)
+	}
+}
+
+func TestEnsurePrivateDirTightensExistingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "providers")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDir(dir); err != nil {
+		t.Fatalf("EnsurePrivateDir: %v", err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Fatalf("dir mode = %o, want 700", got)
+	}
+}
+
+func TestEnsurePrivateDirDoesNotChmodSymlinkTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a filesystem symlink")
+	}
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "providers")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDir(link); err == nil {
+		t.Fatal("symlink to a permissive directory must not be accepted silently")
+	}
+	if got := mode(t, target); got != 0o755 {
+		t.Fatalf("symlink target mode changed to %o", got)
+	}
+}
+
 func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 	old := syscall.Umask(0o022)
 	defer syscall.Umask(old)
@@ -95,6 +143,22 @@ func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 		if got := mode(t, d); got != 0o700 {
 			t.Errorf("%s mode = %o, want 700", d, got)
 		}
+	}
+}
+
+func TestInitTightensPreexistingDefaultDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".c4")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(dir, "c4.toml")); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Fatalf("default config dir mode = %o, want 700", got)
 	}
 }
 
@@ -253,6 +317,27 @@ func TestDefaultConfigIncludesLoopbackSliverDaemon(t *testing.T) {
 	}
 	if !filepath.IsAbs(cfg.Sliver.RootDir) || !filepath.IsAbs(cfg.Sliver.LogPath) {
 		t.Errorf("Sliver paths are not absolute: root=%q log=%q", cfg.Sliver.RootDir, cfg.Sliver.LogPath)
+	}
+}
+
+func TestDefaultConfigWithoutHomeDoesNotUseWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("home resolution differs on Windows")
+	}
+	t.Setenv("HOME", "")
+	cfg := DefaultConfig()
+	for name, path := range map[string]string{
+		"defaults.data_dir":  cfg.Defaults.DataDir,
+		"mythic.local_path":  cfg.Mythic.LocalPath,
+		"mythic.data_dir":    cfg.Mythic.DataDir,
+		"adaptix.local_path": cfg.Adaptix.LocalPath,
+		"sliver.root_dir":    cfg.Sliver.RootDir,
+		"sliver.log_path":    cfg.Sliver.LogPath,
+		"docker.compose_dir": cfg.Docker.ComposeDir,
+	} {
+		if path != "" {
+			t.Errorf("%s = %q, want empty fail-closed path", name, path)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package execprovider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -127,6 +128,19 @@ start: "echo good"
 	}
 }
 
+func TestEnvironWithoutRemovesExistingDeployToken(t *testing.T) {
+	t.Setenv(tokenEnvVar, "operator-supplied")
+	count := 0
+	for _, entry := range environWithout(tokenEnvVar) {
+		if strings.HasPrefix(entry, tokenEnvVar+"=") {
+			count++
+		}
+	}
+	if count != 0 {
+		t.Fatalf("filtered environment still carries %d token entries", count)
+	}
+}
+
 func TestConnect_MissingBinary(t *testing.T) {
 	cfg := ExecConfig{
 		Name:     "test",
@@ -139,11 +153,141 @@ func TestConnect_MissingBinary(t *testing.T) {
 	}
 }
 
+func TestConnectAcceptsQuotedAndAssignedShellCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider shell syntax requires sh")
+	}
+	for _, command := range []string{
+		`"/bin/true"`,
+		`C4_TEST_ASSIGNMENT=1 /bin/true`,
+		`/bin/true >/dev/null`,
+		`~/bin/svc`,
+		`/bin/tr*`,
+	} {
+		p := New(ExecConfig{Name: "test", StartCmd: command})
+		if err := p.Connect(context.Background()); err != nil {
+			t.Errorf("Connect(%q): %v", command, err)
+		}
+	}
+}
+
+func TestConnectRejectsMalformedShellSyntax(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider shell syntax requires sh")
+	}
+	p := New(ExecConfig{Name: "test", StartCmd: "if true; then"})
+	if err := p.Connect(context.Background()); err == nil {
+		t.Fatal("malformed shell syntax must be rejected")
+	}
+}
+
 func TestConnect_EmptyStartCmd(t *testing.T) {
 	cfg := ExecConfig{Name: "test", StartCmd: ""}
 	p := New(cfg)
 	if err := p.Connect(nil); err == nil {
 		t.Fatal("expected error for empty start command, got nil")
+	}
+}
+
+func TestConnectWhitespaceStartCmdDoesNotPanic(t *testing.T) {
+	p := New(ExecConfig{Name: "test", StartCmd: " \t\n"})
+	if err := p.Connect(nil); err == nil {
+		t.Fatal("expected error for whitespace-only start command, got nil")
+	}
+	if err := p.Deploy(context.Background()); err == nil {
+		t.Fatal("expected deploy error for whitespace-only start command, got nil")
+	}
+}
+
+func TestWhitespaceStopCmdIsNotASuccessfulTeardown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	p := New(ExecConfig{Name: "test", StopCmd: " \t\n", Timeout: 1, Path: path})
+	err := p.Destroy(context.Background())
+	if err == nil {
+		t.Fatal("whitespace-only stop command must not report a successful destroy")
+	}
+	if !strings.Contains(err.Error(), "nothing to destroy") {
+		t.Fatalf("Destroy error = %v", err)
+	}
+}
+
+func TestWhitespaceHealthCmdIsNotHealthy(t *testing.T) {
+	p := New(ExecConfig{Name: "test", Health: HealthConfig{Cmd: " \t\n"}})
+	result, err := p.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if result.Healthy {
+		t.Fatal("whitespace-only health command must not report healthy")
+	}
+	if !strings.Contains(result.Message, "no health check configured") {
+		t.Fatalf("health message = %q", result.Message)
+	}
+}
+
+func TestLoadRejectsEscapingStateNames(t *testing.T) {
+	for _, name := range []string{"../evil", "evil/../svc", "/tmp/evil", "svc//worker", "svc/./worker", "svc\nworker"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "test.yaml")
+			content := "type: exec\nname: " + strconv.Quote(name) + "\nstart: \"true\"\n"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatalf("Load accepted state-escaping name %q", name)
+			}
+		})
+	}
+}
+
+func TestLoadAllowsHierarchicalStateNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	if err := os.WriteFile(path, []byte("type: exec\nname: \"exec/worker\"\nstart: \"true\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load rejected hierarchical name: %v", err)
+	}
+	if cfg.Name != "exec/worker" {
+		t.Fatalf("Name = %q", cfg.Name)
+	}
+}
+
+func TestKillProcessGroupReportsSurvivingGroup(t *testing.T) {
+	ops := processGroupOps{
+		exists:    func(int) bool { return true },
+		terminate: func(int) error { return os.ErrPermission },
+		kill:      func(int) error { return os.ErrPermission },
+	}
+	err := killProcessGroup(4321, 20*time.Millisecond, ops)
+	if err == nil {
+		t.Fatal("surviving process group must be an error")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("error = %v, want permission cause", err)
+	}
+}
+
+func TestKillProcessGroupSucceedsWhenTerminateClearsGroup(t *testing.T) {
+	terminated := false
+	killCalled := false
+	ops := processGroupOps{
+		exists: func(int) bool { return !terminated },
+		terminate: func(int) error {
+			terminated = true
+			return nil
+		},
+		kill: func(int) error {
+			killCalled = true
+			return nil
+		},
+	}
+	if err := killProcessGroup(4321, time.Second, ops); err != nil {
+		t.Fatalf("killProcessGroup: %v", err)
+	}
+	if killCalled {
+		t.Fatal("forced kill invoked after graceful termination cleared the group")
 	}
 }
 
@@ -171,6 +315,57 @@ func TestLoadDir_NonexistentDir(t *testing.T) {
 	}
 	if len(configs) != 0 {
 		t.Errorf("got %d configs, want 0", len(configs))
+	}
+}
+
+func TestDeployTightensExistingLogFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider deployment uses POSIX shell commands")
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "svc.yaml")
+	logPath := filepath.Join(dir, "svc.log")
+	if err := os.WriteFile(logPath, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := "type: exec\nname: \"svc\"\nstart: \"sleep 30\"\ntimeout: 5\nlog_path: " + strconv.Quote(logPath) + "\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(*cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Destroy(context.Background()) })
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("log mode = %o, want 600", got)
+	}
+}
+
+func TestLifecycleLockRejectsConcurrentOperation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("interprocess lifecycle locking is implemented with POSIX flock")
+	}
+	path := filepath.Join(t.TempDir(), "svc.yaml")
+	p := New(ExecConfig{Name: "svc", StartCmd: "sleep 30", Timeout: 1, Path: path})
+	unlock, err := p.lifecycleLock()
+	if err != nil {
+		t.Fatalf("lifecycleLock: %v", err)
+	}
+	defer unlock()
+	if err := p.Deploy(context.Background()); !errors.Is(err, errLifecycleBusy) {
+		t.Fatalf("Deploy error = %v, want lifecycle busy", err)
+	}
+	if err := p.Destroy(context.Background()); !errors.Is(err, errLifecycleBusy) {
+		t.Fatalf("Destroy error = %v, want lifecycle busy", err)
 	}
 }
 
@@ -220,6 +415,37 @@ timeout: 5
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Error("pid file not removed after Destroy")
+	}
+}
+
+func TestDeployHierarchicalNameRecordsNestedPidFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec provider deployment uses POSIX shell commands")
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "svc.yaml")
+	if err := os.WriteFile(cfgPath, []byte(`
+type: exec
+name: "exec/worker"
+start: "sleep 30"
+timeout: 5
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(*cfg)
+	if err := p.Deploy(context.Background()); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	pidPath := filepath.Join(dir, "exec", "worker.pid")
+	if _, _, err := readPidFile(pidPath); err != nil {
+		t.Fatalf("nested pid file not recorded: %v", err)
+	}
+	if err := p.Destroy(context.Background()); err != nil {
+		t.Fatalf("Destroy: %v", err)
 	}
 }
 

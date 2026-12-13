@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
@@ -63,6 +65,34 @@ func (p *Provider) Name() string {
 	return p.name
 }
 
+// validateStateName checks the part of an exec provider name that becomes a
+// pid/log file path. Hierarchical names such as "exec/worker" are supported,
+// but absolute paths, dot segments and control characters must never let
+// supervisor state escape the provider directory or inject terminal control.
+func validateStateName(name string) error {
+	if name == "" {
+		return fmt.Errorf("name is required")
+	}
+	if len(name) > 255 {
+		return fmt.Errorf("invalid exec provider name: names are limited to 255 characters")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("invalid exec provider name %q: control characters are not allowed", name)
+		}
+	}
+	if filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
+		return fmt.Errorf("invalid exec provider name %q: absolute paths are not allowed", name)
+	}
+	normalized := strings.ReplaceAll(name, "\\", "/")
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return fmt.Errorf("invalid exec provider name %q: path segments must be non-empty and may not be dot segments", name)
+		}
+	}
+	return nil
+}
+
 // Load reads a YAML file and returns an ExecConfig.
 func Load(path string) (*ExecConfig, error) {
 	raw, err := os.ReadFile(path)
@@ -76,8 +106,8 @@ func Load(path string) (*ExecConfig, error) {
 	if cfg.Type != "exec" {
 		return nil, fmt.Errorf("%s: type must be \"exec\", got %q", path, cfg.Type)
 	}
-	if cfg.Name == "" {
-		return nil, fmt.Errorf("%s: name is required", path)
+	if err := validateStateName(cfg.Name); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30
@@ -122,14 +152,48 @@ func LoadDir(dir string) ([]ExecConfig, error) {
 	return configs, nil
 }
 
-// Connect validates that the configured start command binary exists.
-func (p *Provider) Connect(_ context.Context) error {
-	if p.cfg.StartCmd == "" {
+func commandEmpty(command string) bool {
+	return strings.TrimSpace(command) == ""
+}
+
+// Connect validates the configured start command. Every command is parsed
+// by the shell without executing it. The executable lookup is applied only
+// to an unquoted first word: shell quoting, expansions, leading assignments
+// and redirections are valid configuration, and splitting them naively on
+// whitespace rejects operators for shell syntax c4 intentionally supports.
+func (p *Provider) Connect(ctx context.Context) error {
+	if commandEmpty(p.cfg.StartCmd) {
 		return fmt.Errorf("%s: start command is empty", p.name)
 	}
+	if err := validateShellSyntax(ctx, p.cfg.StartCmd); err != nil {
+		return fmt.Errorf("%s: invalid start command syntax: %w", p.name, err)
+	}
 	binary := strings.Fields(p.cfg.StartCmd)[0]
+	if !simpleCommandWord(binary) {
+		return nil
+	}
 	if _, err := exec.LookPath(binary); err != nil {
 		return fmt.Errorf("%s: start command %q not found in PATH: %w", p.name, binary, err)
+	}
+	return nil
+}
+
+func simpleCommandWord(word string) bool {
+	return !strings.ContainsAny(word, "'\"\\$`;&|<>(){}[]=~*?")
+}
+
+func validateShellSyntax(ctx context.Context, command string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-n", "-c", command)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			return err
+		}
+		return fmt.Errorf("%w: %s", err, detail)
 	}
 	return nil
 }
@@ -171,6 +235,36 @@ func (p *Provider) logPath() (string, error) {
 	return filepath.Join(dir, p.name+".log"), nil
 }
 
+var errLifecycleBusy = errors.New("another lifecycle operation is already running for this provider")
+
+// lifecycleLock serializes Deploy and Destroy across concurrent c4 processes.
+// Without it two deploys can both pass the pid-file check, start duplicate
+// services, and overwrite each other's only teardown record. Platforms with
+// POSIX advisory locks enforce this between processes; other platforms keep
+// their existing best-effort behavior because the standard library has no
+// portable interprocess lock.
+func (p *Provider) lifecycleLock() (func(), error) {
+	pidPath, err := p.pidPath()
+	if err != nil {
+		return nil, err
+	}
+	if dir := filepath.Dir(pidPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("%s: create lifecycle lock directory: %w", p.name, err)
+		}
+	}
+	lockPath := pidPath + ".lock"
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("%s: open lifecycle lock %q: %w", p.name, lockPath, err)
+	}
+	if err := lockProviderFile(file); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("%s: %w", p.name, err)
+	}
+	return func() { _ = unlockProviderFile(file) }, nil
+}
+
 // earlyExitWindow is how long Deploy waits for the start command to exit
 // before declaring it successfully detached.
 const earlyExitWindow = 500 * time.Millisecond
@@ -192,6 +286,18 @@ func newToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+func environWithout(key string) []string {
+	prefix := key + "="
+	env := os.Environ()
+	filtered := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return append([]string(nil), filtered...)
 }
 
 // readPidFile parses the pid file into its process group id and identity
@@ -273,9 +379,14 @@ func (p *Provider) trackedGroup() (pgid int, state string, err error) {
 // tracked group is still running is refused rather than overwriting the only
 // teardown record.
 func (p *Provider) Deploy(_ context.Context) error {
-	if p.cfg.StartCmd == "" {
+	if commandEmpty(p.cfg.StartCmd) {
 		return fmt.Errorf("%s: start command is empty", p.name)
 	}
+	unlock, err := p.lifecycleLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	pidPath, err := p.pidPath()
 	if err != nil {
@@ -305,6 +416,9 @@ func (p *Provider) Deploy(_ context.Context) error {
 			return fmt.Errorf("%s: create log directory: %w", p.name, err)
 		}
 	}
+	if err := os.Chmod(logPath, 0o600); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%s: secure log file %q: %w", p.name, logPath, err)
+	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("%s: open log file %q: %w", p.name, logPath, err)
@@ -321,7 +435,7 @@ func (p *Provider) Deploy(_ context.Context) error {
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), tokenEnvVar+"="+token)
+	cmd.Env = append(environWithout(tokenEnvVar), tokenEnvVar+"="+token)
 	detachCommand(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -376,11 +490,16 @@ func (p *Provider) Deploy(_ context.Context) error {
 	}
 	if verr != nil || !match {
 		if p.cfg.StopCmd == "" {
-			p.killGroup(childPgid)
+			var deployErr error
 			if verr != nil {
-				return fmt.Errorf("%s: cannot verify process group identity (%v) and no stop command is configured; the started process was killed", p.name, verr)
+				deployErr = fmt.Errorf("%s: cannot verify process group identity (%v) and no stop command is configured", p.name, verr)
+			} else {
+				deployErr = fmt.Errorf("%s: start command scrubbed its environment (deploy token missing from the process group) and no stop command is configured; teardown would have been impossible", p.name)
 			}
-			return fmt.Errorf("%s: start command scrubbed its environment (deploy token missing from the process group) and no stop command is configured; the started process was killed — teardown would have been impossible", p.name)
+			if killErr := p.killGroup(childPgid); killErr != nil {
+				return fmt.Errorf("%v; rollback failed and the started process may still be running: %w", deployErr, killErr)
+			}
+			return fmt.Errorf("%v; the started process was killed", deployErr)
 		}
 		// A stop command is the configured teardown path, so success stands;
 		// recording an unverifiable group would only make Destroy fail closed
@@ -388,10 +507,20 @@ func (p *Provider) Deploy(_ context.Context) error {
 		return nil
 	}
 
+	if dir := filepath.Dir(pidPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			if killErr := p.killGroup(childPgid); killErr != nil {
+				return fmt.Errorf("%s: create pid directory for %q: %w (rollback failed and the started process may still be running: %v)", p.name, pidPath, err, killErr)
+			}
+			return fmt.Errorf("%s: create pid directory for %q (started process was killed): %w", p.name, pidPath, err)
+		}
+	}
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", childPgid, token)), 0o600); err != nil {
 		// The process is already running; failing to record it would leave it
 		// untracked forever, so tear it down before reporting the failure.
-		p.killGroup(childPgid)
+		if killErr := p.killGroup(childPgid); killErr != nil {
+			return fmt.Errorf("%s: record pid file %q: %w (rollback failed and the started process may still be running: %v)", p.name, pidPath, err, killErr)
+		}
 		return fmt.Errorf("%s: record pid file %q (started process was killed): %w", p.name, pidPath, err)
 	}
 	return nil
@@ -404,10 +533,16 @@ func (p *Provider) Deploy(_ context.Context) error {
 // group whose id was recycled by an unrelated job is left alone and reported
 // instead of signalled.
 func (p *Provider) Destroy(ctx context.Context) error {
+	unlock, err := p.lifecycleLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	stopped := false
 	var stopErr error
 
-	if p.cfg.StopCmd != "" {
+	if !commandEmpty(p.cfg.StopCmd) {
 		timeout := time.Duration(p.cfg.Timeout) * time.Second
 		sctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -440,7 +575,9 @@ func (p *Provider) Destroy(ctx context.Context) error {
 		case gone:
 			// Group already gone; just clear the stale record.
 		case owned:
-			p.killGroup(pgid)
+			if err := p.killGroup(pgid); err != nil {
+				return fmt.Errorf("%s: terminate verified process group %d: %w", p.name, pgid, err)
+			}
 		default:
 			return fmt.Errorf("%s: process group %d exists but does not carry this deploy's identity token — it may be an unrelated job reusing the id; leaving it running and keeping %s for investigation", p.name, pgid, pidPath)
 		}
@@ -463,30 +600,64 @@ func (p *Provider) Destroy(ctx context.Context) error {
 	return nil
 }
 
+type processGroupOps struct {
+	exists    func(int) bool
+	terminate func(int) error
+	kill      func(int) error
+}
+
+// killProcessGroup terminates a process group and reports failure when it
+// still exists afterwards. Signal errors are not success merely because the
+// signal was attempted: a mixed-ownership group can keep members alive after
+// the signaler loses permission for the rest of the group.
+func killProcessGroup(pgid int, grace time.Duration, ops processGroupOps) error {
+	if !ops.exists(pgid) {
+		return nil
+	}
+	terminateErr := ops.terminate(pgid)
+
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if !ops.exists(pgid) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ops.exists(pgid) {
+		return nil
+	}
+
+	killErr := ops.kill(pgid)
+	killDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(killDeadline) {
+		if !ops.exists(pgid) {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ops.exists(pgid) {
+		return nil
+	}
+	if terminateErr != nil || killErr != nil {
+		return fmt.Errorf("process group %d survived cleanup: %w", pgid, errors.Join(terminateErr, killErr))
+	}
+	return fmt.Errorf("process group %d still exists after termination and forced kill", pgid)
+}
+
 // killGroup terminates the process group recorded at deploy time: SIGTERM,
 // a grace period, then SIGKILL. Callers must verify the group's identity
 // against the deploy token first (see verifyGroup); a group already gone is
 // not an error.
-func (p *Provider) killGroup(pgid int) {
-	if !groupExists(pgid) {
-		return
-	}
-	_ = terminateGroup(pgid)
-
+func (p *Provider) killGroup(pgid int) error {
 	grace := time.Duration(p.cfg.Timeout) * time.Second
 	if grace > 5*time.Second {
 		grace = 5 * time.Second
 	}
-	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) {
-		if !groupExists(pgid) {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if groupExists(pgid) {
-		_ = killGroup(pgid)
-	}
+	return killProcessGroup(pgid, grace, processGroupOps{
+		exists:    groupExists,
+		terminate: terminateGroup,
+		kill:      killGroup,
+	})
 }
 
 // Health checks whether the C2 process is alive.
@@ -496,7 +667,7 @@ func (p *Provider) Health(ctx context.Context) (*provider.HealthCheckResult, err
 		return p.httpHealth(ctx)
 	}
 	// Fallback to command-based health check
-	if p.cfg.Health.Cmd != "" {
+	if !commandEmpty(p.cfg.Health.Cmd) {
 		return p.cmdHealth(ctx)
 	}
 	return &provider.HealthCheckResult{
@@ -522,7 +693,7 @@ func (p *Provider) httpHealth(ctx context.Context) (*provider.HealthCheckResult,
 			Timestamp: time.Now(),
 		}, nil
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
 		return &provider.HealthCheckResult{

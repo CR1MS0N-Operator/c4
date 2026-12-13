@@ -84,9 +84,18 @@ const DefaultDockerSocket = "unix:///var/run/docker.sock"
 func DefaultConfig() *Config {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		home = "."
+		home = ""
 	}
-	dataDir := filepath.Join(home, ".c4", "data")
+	dataDir := ""
+	if home != "" {
+		dataDir = filepath.Join(home, ".c4", "data")
+	}
+	joinPath := func(base string, elems ...string) string {
+		if base == "" {
+			return ""
+		}
+		return filepath.Join(append([]string{base}, elems...)...)
+	}
 	return &Config{
 		Defaults: DefaultsConfig{
 			DataDir:  dataDir,
@@ -98,24 +107,24 @@ func DefaultConfig() *Config {
 			ServerPort:   17443,
 			HasuraSecret: "",
 			SSL:          true,
-			LocalPath:    filepath.Join(home, "Tools", "c2", "mythic"),
-			DataDir:      filepath.Join(dataDir, "mythic"),
+			LocalPath:    joinPath(home, "Tools", "c2", "mythic"),
+			DataDir:      joinPath(dataDir, "mythic"),
 			Version:      "latest",
 		},
 		Adaptix: AdaptixConfig{
-			LocalPath: filepath.Join(home, "Tools", "c2", "adaptix"),
+			LocalPath: joinPath(home, "Tools", "c2", "adaptix"),
 		},
 		Sliver: SliverConfig{
 			BinaryPath: "sliver-server",
 			Host:       "127.0.0.1",
 			Port:       31337,
-			RootDir:    filepath.Join(dataDir, "sliver"),
-			LogPath:    filepath.Join(dataDir, "sliver", "sliver-server.log"),
+			RootDir:    joinPath(dataDir, "sliver"),
+			LogPath:    joinPath(dataDir, "sliver", "sliver-server.log"),
 			Timeout:    30,
 		},
 		Docker: DockerConfig{
 			Socket:     DefaultDockerSocket,
-			ComposeDir: filepath.Join(dataDir, "compose"),
+			ComposeDir: joinPath(dataDir, "compose"),
 		},
 	}
 }
@@ -286,20 +295,20 @@ func write(v *viper.Viper, path string) error {
 	// WriteConfigTo uses the configured type (TOML) rather than a filename
 	// extension, so a path like config.json still receives TOML that Load reads.
 	if err := v.WriteConfigTo(tmp); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	if err := os.Chmod(tmpPath, FileMode); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to set permissions on config %q: %w", path, err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to replace config %q: %w", path, err)
 	}
 	return nil
@@ -318,7 +327,7 @@ func writeInPlace(v *viper.Viper, path string) error {
 		return fmt.Errorf("failed to open config %q: %w", path, err)
 	}
 	if err := v.WriteConfigTo(f); err != nil {
-		f.Close()
+		_ = f.Close()
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
@@ -339,6 +348,56 @@ func EnsureDir(dir string) error {
 	return nil
 }
 
+// EnsurePrivateFile tightens an existing config file to FileMode. Load-time
+// enforcement matters for files written by older versions or copied into
+// place manually: waiting for the next rewrite would leave a Hasura secret
+// exposed in the meantime.
+func EnsurePrivateFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("inspect config file %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("config file %q is not a regular file", path)
+	}
+	if info.Mode().Perm() == FileMode {
+		return nil
+	}
+	if err := os.Chmod(path, FileMode); err != nil {
+		return fmt.Errorf("secure config file %q: %w", path, err)
+	}
+	return nil
+}
+
+// EnsurePrivateDir creates dir when needed and ensures the directory itself
+// is private. File permissions alone are insufficient here: a writable
+// directory lets another local user replace c4.toml or a provider YAML by
+// rename even when the file mode is 0600. A symlinked directory is not
+// chmodded automatically because its target may be shared; it must already
+// have private permissions.
+func EnsurePrivateDir(dir string) error {
+	if err := EnsureDir(dir); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect config directory %q: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("private directory %q is not a directory", dir)
+	}
+	if info.Mode().Perm() == DirMode {
+		return nil
+	}
+	if link, err := os.Lstat(dir); err == nil && link.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("private directory %q is a symlink to a directory with mode %03o; tighten it to %03o or replace it with a real directory", dir, info.Mode().Perm(), DirMode)
+	}
+	if err := os.Chmod(dir, DirMode); err != nil {
+		return fmt.Errorf("secure private directory %q: %w", dir, err)
+	}
+	return nil
+}
+
 // Init creates a default config file at the given path if it does not exist.
 // Also creates the ~/.c4/providers/ directory for exec provider YAML configs.
 func Init(path string) error {
@@ -351,11 +410,33 @@ func Init(path string) error {
 	dir := filepath.Dir(path)
 	providersDir := filepath.Join(dir, "providers")
 
-	if err := EnsureDir(providersDir); err != nil {
+	// The default state directory is security-sensitive even when it already
+	// exists: a group-writable parent lets another local user replace c4.toml
+	// or provider YAML by rename. Custom config parents are left to the
+	// operator rather than chmodding an arbitrary shared directory.
+	if filepath.Base(dir) == ".c4" {
+		if err := EnsurePrivateDir(dir); err != nil {
+			return err
+		}
+	}
+	if err := EnsurePrivateDir(providersDir); err != nil {
 		return err
 	}
 
-	if err := os.WriteFile(path, []byte(defaultConfigText), FileMode); err != nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
+	if err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("config already exists at %q", path)
+		}
+		return fmt.Errorf("failed to create config %q: %w", path, err)
+	}
+	if _, err := file.WriteString(defaultConfigText); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("failed to write config %q: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
 		return fmt.Errorf("failed to write config %q: %w", path, err)
 	}
 	return nil
