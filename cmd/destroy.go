@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
 
@@ -153,7 +153,7 @@ func destroyMythic(lc mythicLifecycle, mounts mountChecker, dataDirFn func() (st
 }
 
 // purgeMythicData offers to delete the Mythic data directory, but only when
-// no running container still mounts it — another installation using the same
+// no running or stopped container still mounts it — another installation using the same
 // directory must not lose its data. The prompt defaults to no; EOF
 // (non-interactive input) also means no.
 func purgeMythicData(cc mountChecker, dataDir string, reader *bufio.Reader) error {
@@ -162,6 +162,9 @@ func purgeMythicData(cc mountChecker, dataDir string, reader *bufio.Reader) erro
 		// empty path must never reach ReadDir/RemoveAll as a substitute for
 		// the working directory.
 		return nil
+	}
+	if provider.UnsafePurgePath(dataDir) {
+		return fmt.Errorf("refusing to purge broad filesystem location %q; configure an instance-specific Mythic data directory", dataDir)
 	}
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
@@ -181,7 +184,7 @@ func purgeMythicData(cc mountChecker, dataDir string, reader *bufio.Reader) erro
 		return fmt.Errorf("check whether Mythic data directory %q is still in use: %w", dataDir, err)
 	}
 	if inUse {
-		fmt.Printf("Kept Mythic data at %s: a running container still mounts it (another installation may be using it)\n", dataDir)
+		fmt.Printf("Kept Mythic data at %s: a container still mounts it (another installation may be using it)\n", dataDir)
 		return nil
 	}
 
@@ -216,21 +219,9 @@ func purgeMythicData(cc mountChecker, dataDir string, reader *bufio.Reader) erro
 }
 
 func destroyExec(name string) error {
-	providers, err := loadExecProviders()
+	target, err := findExecProvider(name)
 	if err != nil {
-		return fmt.Errorf("load exec providers: %w", err)
-	}
-
-	var target *execprovider.Provider
-	for _, p := range providers {
-		if p.Name() == name {
-			target = p
-			break
-		}
-	}
-
-	if target == nil {
-		return fmt.Errorf("unknown C2: %q (no exec provider found in ~/.c4/providers/)", name)
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

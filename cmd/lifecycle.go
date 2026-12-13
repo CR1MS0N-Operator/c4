@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/docker"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 )
 
 // mythicLifecycle is the provider lifecycle used by destroy. The interface
@@ -82,7 +81,8 @@ func mythicMountChecker() (mountChecker, error) {
 // the working directory for deletion. Symlinks are resolved through the
 // filesystem rather than lexically so a "link/.." pair follows the link
 // before traversing, exactly as the kernel would. A directory that does not
-// exist yet is returned unresolved: nothing can purge or mount it.
+// exist yet is still resolved through every existing symlinked ancestor; a
+// missing tail is safe because nothing can purge or mount it yet.
 func mythicDataDir() (string, error) {
 	if rootConfig == nil {
 		return "", fmt.Errorf("config not loaded")
@@ -94,19 +94,9 @@ func mythicDataDir() (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// A directory that does not exist cannot be purged or mounted,
-			// so resolution only needs the absolute form for consistent
-			// reporting; lexical cleaning cannot mistarget anything.
-			return filepath.Abs(dir)
-		}
-		return "", fmt.Errorf("resolve Mythic data directory %q: %w", dir, err)
-	}
-	abs, err := filepath.Abs(resolved)
+	resolved, err := provider.ResolveFilesystemPath(dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve Mythic data directory %q: %w", dir, err)
 	}
-	return abs, nil
+	return resolved, nil
 }

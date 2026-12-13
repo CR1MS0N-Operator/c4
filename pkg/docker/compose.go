@@ -5,12 +5,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"gopkg.in/yaml.v3"
 )
 
@@ -60,9 +64,27 @@ func normalizeSocket(socket string) string {
 func (m *ComposeManager) env() []string {
 	env := os.Environ()
 	if m.socket != "" {
-		env = append(env, "DOCKER_HOST="+normalizeSocket(m.socket))
+		env = environmentWith(env, "DOCKER_HOST", normalizeSocket(m.socket))
 	}
 	return env
+}
+
+// environmentWith replaces every existing assignment for key before adding
+// the selected value. Some child runtimes resolve duplicates inconsistently;
+// a configured socket must deterministically override an ambient daemon.
+func environmentWith(env []string, key, value string) []string {
+	prefix := key + "="
+	filtered := env[:0]
+	for _, entry := range env {
+		match := strings.HasPrefix(entry, prefix)
+		if runtime.GOOS == "windows" && len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
+			match = true
+		}
+		if !match {
+			filtered = append(filtered, entry)
+		}
+	}
+	return append(filtered, key+"="+value)
 }
 
 func (m *ComposeManager) run(ctx context.Context, args ...string) (string, error) {
@@ -381,19 +403,19 @@ func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, er
 	if len(ids) == 0 {
 		return false, nil
 	}
-	args := append([]string{"inspect", "--format", "{{range .Mounts}}{{.Source}}\n{{end}}"}, ids...)
+	args := append([]string{"inspect", "--format", "{{json .Mounts}}"}, ids...)
 	out, err = m.runDocker(ctx, args...)
 	if err != nil {
 		return false, err
 	}
-	for _, line := range strings.Split(out, "\n") {
-		src := strings.TrimSpace(line)
-		if src == "" {
-			continue
-		}
-		src = filepath.Clean(src)
-		if resolved, err := filepath.EvalSymlinks(src); err == nil {
-			src = resolved
+	sources, err := parseInspectMountSources(out)
+	if err != nil {
+		return false, err
+	}
+	for _, src := range sources {
+		src, err = resolveMountSource(src)
+		if err != nil {
+			return false, err
 		}
 		if pathsOverlap(abs, src) {
 			return true, nil
@@ -402,27 +424,74 @@ func (m *ComposeManager) MountsInUse(ctx context.Context, path string) (bool, er
 	return false, nil
 }
 
+// parseInspectMountSources decodes the one-JSON-array-per-line output of
+// docker inspect --format '{{json .Mounts}}'. JSON encoding keeps control
+// characters inside a mount source escaped, unlike printing raw sources one
+// per line, so a newline in a host path cannot hide an overlapping mount.
+func parseInspectMountSources(out string) ([]string, error) {
+	var sources []string
+	for i, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var mounts []containerMount
+		if err := json.Unmarshal([]byte(line), &mounts); err != nil {
+			return nil, fmt.Errorf("parse docker inspect mounts line %d: %w", i+1, err)
+		}
+		for _, mount := range mounts {
+			if mount.Source != "" {
+				sources = append(sources, mount.Source)
+			}
+		}
+	}
+	return sources, nil
+}
+
+// resolveMountSource resolves a mount source the way resolveMountTarget
+// resolves the purge target. A missing source is still compared after every
+// existing symlinked ancestor is resolved because Docker can retain a bind
+// mount after its host path is removed; a resolution failure makes overlap
+// unknown and must not clear deletion.
+func resolveMountSource(source string) (string, error) {
+	resolved, err := provider.ResolveFilesystemPath(source)
+	if err != nil {
+		return "", fmt.Errorf("resolve container mount source %q: %w", source, err)
+	}
+	return resolved, nil
+}
+
 // resolveMountTarget turns a possibly relative path into the absolute form
 // mount comparison needs. Symlinks are resolved through the filesystem first:
 // cleaning "link/.." lexically before following the link would erase both
 // components and compare against a directory the operator never configured.
-// When the path does not exist the absolute form still detects overlap with
-// a stale mount source recorded before the deletion; other resolution
+// When the path does not exist the resolved absolute form still detects
+// overlap with a stale mount source recorded before the deletion; resolution
 // failures fail closed.
 func resolveMountTarget(path string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return filepath.Abs(resolved)
-	} else if !os.IsNotExist(err) {
+	resolved, err := provider.ResolveFilesystemPath(path)
+	if err != nil {
 		return "", fmt.Errorf("resolve %q through the filesystem: %w", path, err)
 	}
-	return filepath.Abs(path)
+	return resolved, nil
 }
 
 // pathsOverlap reports whether two absolute, cleaned paths are equal or one
-// contains the other.
+// contains the other. filepath.Rel handles filesystem roots correctly; a
+// prefix join would compare "//" for a root parent and miss every child.
 func pathsOverlap(a, b string) bool {
-	sep := string(os.PathSeparator)
-	return a == b || strings.HasPrefix(b, a+sep) || strings.HasPrefix(a, b+sep)
+	within := func(root, candidate string) bool {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			root = strings.ToLower(root)
+			candidate = strings.ToLower(candidate)
+		}
+		rel, err := filepath.Rel(root, candidate)
+		if err != nil {
+			return false
+		}
+		return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
+	return within(a, b) || within(b, a)
 }
 
 // ProjectVolumes lists the names of docker volumes labeled as belonging to
@@ -453,13 +522,15 @@ type composeVolumeModel struct {
 	} `yaml:"volumes"`
 }
 
+type composeServiceVolume struct {
+	Type   string `yaml:"type"`
+	Source string `yaml:"source"`
+	Target string `yaml:"target"`
+}
+
 type composeServiceModel struct {
 	Services map[string]struct {
-		Volumes []struct {
-			Type   string `yaml:"type"`
-			Source string `yaml:"source"`
-			Target string `yaml:"target"`
-		} `yaml:"volumes"`
+		Volumes []composeServiceVolume `yaml:"volumes"`
 	} `yaml:"services"`
 }
 
@@ -474,8 +545,9 @@ type composeServiceModel struct {
 // on the model validating, though: an env file deleted after deployment or an
 // unset variable fails config long after the project deployed fine, so a
 // failure falls back to parsing the compose files directly — for the volumes
-// section the specification's merge is last-key-wins, which is all externality
-// resolution needs.
+// section the specification merges entries by key, with later file attributes
+// replacing the ones they explicitly set, which is all externality resolution
+// needs.
 func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile string) (map[string]bool, error) {
 	args := m.projectArgs(name, composeFile)
 	// --no-env-resolution keeps config from loading service env files:
@@ -487,11 +559,12 @@ func (m *ComposeManager) externalVolumes(ctx context.Context, name, composeFile 
 	out, err := m.runStdout(ctx, args...)
 	if err == nil {
 		var model composeVolumeModel
-		if err := yaml.Unmarshal([]byte(out), &model); err == nil {
-			return modelExternalNames(model), nil
+		if err := yaml.Unmarshal([]byte(out), &model); err != nil {
+			return nil, fmt.Errorf("parse rendered compose volume model: %w", err)
 		}
+		return modelExternalNames(model), nil
 	}
-	return parseExternalVolumeFiles(ComposeFiles(composeFile))
+	return parseExternalVolumeFiles(ComposeFiles(composeFile), name)
 }
 
 // ExternalVolumes resolves the docker-level names of volumes declared
@@ -528,18 +601,24 @@ func (m *ComposeManager) ServiceVolumeSource(ctx context.Context, name, composeF
 	if !ok {
 		return "", fmt.Errorf("service %q not present in effective compose model", service)
 	}
-	for _, volume := range svc.Volumes {
-		if volume.Target == target {
-			if volume.Type != "bind" {
-				return "", fmt.Errorf("%s in service %q is a %s volume, not a bind-mounted file c4 can validate", target, service, volume.Type)
-			}
-			if volume.Source == "" {
-				return "", fmt.Errorf("%s in service %q has no host source", target, service)
-			}
-			return decodeComposeOutputPath(volume.Source), nil
+	var selected *composeServiceVolume
+	for i := range svc.Volumes {
+		if svc.Volumes[i].Target == target {
+			// Duplicate target declarations normalize to the later mount in
+			// docker compose's effective model.
+			selected = &svc.Volumes[i]
 		}
 	}
-	return "", fmt.Errorf("service %q does not mount %q", service, target)
+	if selected == nil {
+		return "", fmt.Errorf("service %q does not mount %q", service, target)
+	}
+	if selected.Type != "bind" {
+		return "", fmt.Errorf("%s in service %q is a %s volume, not a bind-mounted file c4 can validate", target, service, selected.Type)
+	}
+	if selected.Source == "" {
+		return "", fmt.Errorf("%s in service %q has no host source", target, service)
+	}
+	return decodeComposeOutputPath(selected.Source), nil
 }
 
 type containerMount struct {
@@ -590,34 +669,135 @@ func modelExternalNames(model composeVolumeModel) map[string]bool {
 	return external
 }
 
+// parseSimpleDotenv parses the subset of compose .env syntax whose meaning is
+// exact without implementing compose-go's full parser. The fallback uses it
+// only to protect external volumes when the rendered model is unavailable;
+// any line whose value could expand, escape, span lines, inherit from the
+// process environment, or otherwise mean something different makes the whole
+// model unknown instead of authorizing volume deletion from a guessed value.
+func parseSimpleDotenv(data string) (map[string]string, error) {
+	env := map[string]string{}
+	for lineNo, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") || strings.HasPrefix(line, "export\t") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export"))
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("line %d uses unsupported key-only or alternate assignment syntax", lineNo+1)
+		}
+		key = strings.TrimSpace(key)
+		if key == "" || strings.ContainsAny(key, " \t\r\n") {
+			return nil, fmt.Errorf("line %d has an invalid variable name", lineNo+1)
+		}
+		parsed, err := parseSimpleDotenvValue(value)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", lineNo+1, err)
+		}
+		env[key] = parsed
+	}
+	return env, nil
+}
+
+func parseSimpleDotenvValue(value string) (string, error) {
+	value = strings.TrimLeft(value, " \t")
+	value = strings.TrimRight(value, " \t\r")
+	if value == "" {
+		return "", nil
+	}
+	quote := value[0]
+	if quote != '\'' && quote != '"' {
+		// Measured compose-go behavior treats " #" as an inline comment
+		// introducer, but a tab before '#' remains part of the value.
+		for i := 0; i < len(value); i++ {
+			if value[i] == '#' && i > 0 && value[i-1] == ' ' {
+				value = value[:i]
+				break
+			}
+		}
+		value = strings.TrimRight(value, " \t\r")
+		if strings.ContainsAny(value, "$\\") {
+			return "", fmt.Errorf("unquoted value uses variable expansion or escapes outside the exact fallback subset")
+		}
+		return value, nil
+	}
+	if len(value) < 2 || value[len(value)-1] != quote {
+		return "", fmt.Errorf("quoted value is unterminated or has trailing content outside the exact fallback subset")
+	}
+	value = value[1 : len(value)-1]
+	if strings.Contains(value, "\\") {
+		return "", fmt.Errorf("quoted value uses escapes outside the exact fallback subset")
+	}
+	if quote == '"' && strings.Contains(value, "$") {
+		return "", fmt.Errorf("double-quoted value uses variable expansion outside the exact fallback subset")
+	}
+	return value, nil
+}
+
 // interpolateEnv substitutes compose-style variable references in a volume
 // name: $VAR, ${VAR} and the specification's operator forms ${VAR:-default},
 // ${VAR-default}, ${VAR:+alt}, ${VAR+alt} and ${VAR:?error}, ${VAR?error}.
-// Sources mirror compose: the process environment overlaid on the project
-// .env file, shell environment winning. When the direct-parse fallback runs,
-// the deployment-time env file may be gone, but the .env interpolation source
-// and the operator's shell are exactly what deploy used, so resolved names
-// still match the volumes docker actually holds.
-func interpolateEnv(s, envFile string) string {
+// Sources mirror compose for the exact .env subset above: the process
+// environment overlaid on the env files compose would load, shell environment
+// winning. Unsupported .env syntax makes interpolation fail closed. When the
+// direct-parse fallback runs, a deployment-time env file may be gone, but
+// these are the interpolation sources docker uses for a simple project env.
+// composeInterpolationEnvFiles selects the env files compose itself would use
+// for interpolation. COMPOSE_ENV_FILES is comma-separated, relative entries
+// resolve against the invoking working directory, later files override earlier
+// ones, and an explicit list takes precedence over COMPOSE_DISABLE_ENV_FILE.
+// The default project .env is optional; explicitly listed files are required.
+func composeInterpolationEnvFiles(projectDir string) (files []string, required bool, err error) {
+	if list, ok := os.LookupEnv("COMPOSE_ENV_FILES"); ok && list != "" {
+		for _, file := range strings.Split(list, ",") {
+			if file != "" {
+				files = append(files, file)
+			}
+		}
+		if len(files) > 0 {
+			return files, true, nil
+		}
+	}
+	if raw, ok := os.LookupEnv("COMPOSE_DISABLE_ENV_FILE"); ok {
+		disabled, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			return nil, false, fmt.Errorf("parse COMPOSE_DISABLE_ENV_FILE: %w", parseErr)
+		}
+		if disabled {
+			return nil, false, nil
+		}
+	}
+	return []string{filepath.Join(projectDir, ".env")}, false, nil
+}
+
+func interpolateEnv(s string, envFiles []string, envFilesRequired bool, projectName string) (string, error) {
 	fileEnv := map[string]string{}
-	if data, err := os.ReadFile(envFile); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
+	for _, envFile := range envFiles {
+		data, err := os.ReadFile(envFile)
+		switch {
+		case err == nil:
+			parsed, err := parseSimpleDotenv(string(data))
+			if err != nil {
+				return "", fmt.Errorf("parse compose env file %q: %w", envFile, err)
 			}
-			k, v, ok := strings.Cut(line, "=")
-			if !ok {
-				continue
+			for key, value := range parsed {
+				fileEnv[key] = value
 			}
-			v = strings.TrimSpace(v)
-			if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-				v = v[1 : len(v)-1]
-			}
-			fileEnv[strings.TrimSpace(k)] = v
+		case !os.IsNotExist(err):
+			return "", fmt.Errorf("read compose env file %q: %w", envFile, err)
+		case envFilesRequired:
+			return "", fmt.Errorf("read compose env file %q: %w", envFile, err)
 		}
 	}
 	lookup := func(key string) (string, bool) {
+		// docker compose's explicit -p project wins over both the process
+		// environment and .env when the project name itself is interpolated.
+		if key == "COMPOSE_PROJECT_NAME" && projectName != "" {
+			return projectName, true
+		}
 		if v, ok := os.LookupEnv(key); ok {
 			return v, true
 		}
@@ -627,45 +807,73 @@ func interpolateEnv(s, envFile string) string {
 	return interpolateWith(s, lookup)
 }
 
+func validComposeVariableName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if c != '_' && !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // expandExpr evaluates one ${...} expression body per the compose
 // specification's interpolation operators. Operator arguments are themselves
 // interpolated: defaults and alternatives nest, exactly as deploy resolved
-// them.
-func expandExpr(expr string, lookup func(string) (string, bool)) string {
+// them. Escaped dollars inside braces are the exception: their exact lexer
+// interaction is subtle, so they make externality unknown rather than guessed.
+func expandExpr(expr string, lookup func(string) (string, bool)) (string, error) {
+	if strings.Contains(expr, "$$") {
+		return "", fmt.Errorf("escaped dollars inside braced compose interpolation are outside the exact fallback subset")
+	}
 	if idx, op := splitOperator(expr); idx > 0 {
 		name, arg := expr[:idx], expr[idx+len(op):]
+		if !validComposeVariableName(name) {
+			return "", fmt.Errorf("invalid compose variable name %q", name)
+		}
 		v, ok := lookup(name)
-		expandArg := func() string { return interpolateWith(arg, lookup) }
 		switch op {
 		case ":-":
 			if !ok || v == "" {
-				return expandArg()
+				return interpolateWith(arg, lookup)
 			}
-			return v
+			return v, nil
 		case "-":
 			if !ok {
-				return expandArg()
+				return interpolateWith(arg, lookup)
 			}
-			return v
+			return v, nil
 		case ":+":
 			if ok && v != "" {
-				return expandArg()
+				return interpolateWith(arg, lookup)
 			}
-			return ""
+			return "", nil
 		case "+":
 			if ok {
-				return expandArg()
+				return interpolateWith(arg, lookup)
 			}
-			return ""
-		case ":?", "?":
-			// error forms: an unset variable cannot yield a docker
-			// volume name, so the expression resolves to empty either
-			// way; compose would abort, but teardown cannot.
-			return v
+			return "", nil
+		case ":?":
+			if !ok || v == "" {
+				return "", fmt.Errorf("required compose variable %s is unset or empty", name)
+			}
+			return v, nil
+		case "?":
+			if !ok {
+				return "", fmt.Errorf("required compose variable %s is unset", name)
+			}
+			return v, nil
 		}
 	}
+	if !validComposeVariableName(expr) {
+		return "", fmt.Errorf("invalid compose variable expression %q", expr)
+	}
 	v, _ := lookup(expr)
-	return v
+	return v, nil
 }
 
 // splitOperator locates the first interpolation operator outside nested
@@ -694,12 +902,17 @@ func splitOperator(expr string) (int, string) {
 
 // interpolateWith expands $VAR and ${...} references in s using lookup,
 // recursing through nested operator arguments.
-func interpolateWith(s string, lookup func(string) (string, bool)) string {
+func interpolateWith(s string, lookup func(string) (string, bool)) (string, error) {
 	var out strings.Builder
 	for i := 0; i < len(s); {
 		if s[i] != '$' || i+1 >= len(s) {
 			out.WriteByte(s[i])
 			i++
+			continue
+		}
+		if s[i+1] == '$' {
+			out.WriteByte('$')
+			i += 2
 			continue
 		}
 		if s[i+1] == '{' {
@@ -714,16 +927,23 @@ func interpolateWith(s string, lookup func(string) (string, bool)) string {
 				j++
 			}
 			if depth != 0 {
-				out.WriteByte(s[i])
-				i++
-				continue
+				return "", fmt.Errorf("unterminated compose interpolation in %q", s)
 			}
-			out.WriteString(expandExpr(s[i+2:j-1], lookup))
+			expanded, err := expandExpr(s[i+2:j-1], lookup)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(expanded)
 			i = j
 			continue
 		}
 		j := i + 1
-		for j < len(s) && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || s[j] >= '0' && s[j] <= '9') {
+		for j < len(s) {
+			c := s[j]
+			letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			if c != '_' && !letter && (j == i+1 || c < '0' || c > '9') {
+				break
+			}
 			j++
 		}
 		if j == i+1 {
@@ -735,53 +955,70 @@ func interpolateWith(s string, lookup func(string) (string, bool)) string {
 		out.WriteString(v)
 		i = j
 	}
-	return out.String()
+	return out.String(), nil
 }
 
 // composeTruthy mirrors the boolean coercion compose applies to scalar
-// values: beyond true/false, the YAML 1.1 aliases count.
-func composeTruthy(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
+// external values after interpolation. YAML 1.1 aliases count, surrounding
+// whitespace does not make a string boolean, and unknown values fail rather
+// than being coerced false.
+func composeTruthy(s string) (bool, error) {
+	switch strings.ToLower(s) {
 	case "true", "yes", "on", "y":
-		return true
+		return true, nil
+	case "false", "no", "off", "n":
+		return false, nil
 	}
-	return false
+	return false, fmt.Errorf("invalid compose boolean %q", s)
 }
 
-// parseExternalVolumeFiles reads the compose files in order// parseExternalVolumeFiles reads the compose files in order and applies the
+// parseExternalVolumeFiles reads the compose files in order and applies the
 // specification's merge for the volumes section: entries merge by key, and
 // where both declare the same key the later file's attributes win.
-func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
+func parseExternalVolumeFiles(files []string, projectName string) (map[string]bool, error) {
 	type attrs struct {
 		name     string
 		external bool
 	}
 	merged := map[string]attrs{}
-	readErr := false
-	envFile := ""
+	var resolveErrs []error
+	projectDir := ""
 	if len(files) > 0 {
-		envFile = filepath.Join(filepath.Dir(files[0]), ".env")
+		projectDir = filepath.Dir(files[0])
+	}
+	envFiles, envFilesRequired, envFilesErr := composeInterpolationEnvFiles(projectDir)
+	if envFilesErr != nil {
+		resolveErrs = append(resolveErrs, envFilesErr)
 	}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
-			readErr = true
+			resolveErrs = append(resolveErrs, fmt.Errorf("read %s: %w", f, err))
 			continue
 		}
 		var parsed struct {
+			Include interface{} `yaml:"include"`
 			Volumes map[string]struct {
-				Name     string      `yaml:"name"`
+				Name     *string     `yaml:"name"`
 				External interface{} `yaml:"external"`
 			} `yaml:"volumes"`
 		}
 		if err := yaml.Unmarshal(data, &parsed); err != nil {
-			readErr = true
+			resolveErrs = append(resolveErrs, fmt.Errorf("parse %s: %w", f, err))
+			continue
+		}
+		if parsed.Include != nil {
+			resolveErrs = append(resolveErrs, fmt.Errorf("parse %s: include directives are not resolved by the fallback", f))
 			continue
 		}
 		for key, v := range parsed.Volumes {
+			if strings.Contains(key, "$") {
+				resolveErrs = append(resolveErrs, fmt.Errorf("volume key %q uses interpolation outside the exact fallback subset", key))
+				continue
+			}
 			a := merged[key]
-			if v.Name != "" {
-				a.name = v.Name
+			if v.Name != nil {
+				a.name = *v.Name
 			}
 			switch ext := v.External.(type) {
 			case bool:
@@ -790,12 +1027,38 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 				// An interpolated external flag decodes as a string in raw
 				// YAML; compose applies the same coercion after expansion,
 				// and its YAML 1.1 aliases (yes, on, y) mean true as well.
-				a.external = composeTruthy(interpolateEnv(ext, envFile))
+				expanded, err := interpolateEnv(ext, envFiles, envFilesRequired, projectName)
+				if err != nil {
+					resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q: %w", key, err))
+				} else if truthy, err := composeTruthy(expanded); err != nil {
+					resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q: %w", key, err))
+				} else {
+					a.external = truthy
+				}
 			case map[string]interface{}:
 				a.external = true
-				if n, ok := ext["name"].(string); ok && n != "" {
-					a.name = n
+				for field := range ext {
+					if field != "name" {
+						resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q has unsupported object field %q", key, field))
+					}
 				}
+				if rawName, present := ext["name"]; present {
+					n, ok := rawName.(string)
+					if !ok {
+						resolveErrs = append(resolveErrs, fmt.Errorf("external name for volume %q has unsupported type %T", key, rawName))
+						merged[key] = a
+						continue
+					}
+					if a.name != "" && n != a.name {
+						resolveErrs = append(resolveErrs, fmt.Errorf("external name for volume %q conflicts with top-level volume name", key))
+					} else if n != "" {
+						a.name = n
+					}
+				}
+			case nil:
+				// Attribute absent or explicitly null: not external.
+			default:
+				resolveErrs = append(resolveErrs, fmt.Errorf("external flag for volume %q has unsupported type %T", key, ext))
 			}
 			merged[key] = a
 		}
@@ -809,10 +1072,15 @@ func parseExternalVolumeFiles(files []string) (map[string]bool, error) {
 		if name == "" {
 			name = key
 		}
-		external[interpolateEnv(name, envFile)] = true
+		expanded, err := interpolateEnv(name, envFiles, envFilesRequired, projectName)
+		if err != nil {
+			resolveErrs = append(resolveErrs, fmt.Errorf("name for volume %q: %w", key, err))
+			continue
+		}
+		external[expanded] = true
 	}
-	if len(external) == 0 && readErr {
-		return nil, fmt.Errorf("compose files unreadable or unparseable; externality unknown")
+	if len(resolveErrs) > 0 {
+		return nil, fmt.Errorf("compose externality unknown: %w", errors.Join(resolveErrs...))
 	}
 	return external, nil
 }

@@ -333,6 +333,31 @@ func TestDestroyMythicRemovesRetiredVolumes(t *testing.T) {
 	}
 }
 
+func TestPurgeRefusesBroadFilesystemLocation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a filesystem symlink")
+	}
+	link := filepath.Join(t.TempDir(), "tempdir-link")
+	if err := os.Symlink(os.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	cc := &fakeCompose{}
+	reader := bufio.NewReader(strings.NewReader("y\n"))
+	err := purgeMythicData(cc, link, reader)
+	if err == nil {
+		t.Fatal("purge accepted a symlink to the shared temp directory")
+	}
+	if !strings.Contains(err.Error(), "broad filesystem location") {
+		t.Fatalf("purge error = %v, want broad-location refusal", err)
+	}
+	if cc.mountCalls != 0 {
+		t.Fatalf("mount checks ran before broad-location rejection: %d", cc.mountCalls)
+	}
+	if _, statErr := os.Lstat(link); statErr != nil {
+		t.Fatalf("test symlink missing after purge attempt: %v", statErr)
+	}
+}
+
 // TestPurgeSkippedForBlankDataDir covers an empty mythic.data_dir: it must
 // never turn into the working directory for deletion, even with affirmative
 // answers piped in.
