@@ -12,6 +12,7 @@ import (
 	"github.com/CR1MS0N-Operator/c4/pkg/detect"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // detectCmd scans for installed C2 frameworks.
@@ -59,13 +60,44 @@ func runDetect(apply, asJSON bool) error {
 		if res.Port > 0 {
 			port = fmt.Sprintf("%d", res.Port)
 		}
-		fmt.Printf("%-12s %-10s %-36s %-8s %-6s %-10.0f%%\n", res.Name, res.Type, path, running, port, res.Confidence*100)
+		fmt.Printf("%-12s %-10s %-36s %-8s %-6s %-10.0f%%\n", sanitizeField(res.Name), sanitizeField(string(res.Type)), sanitizeField(path), running, port, res.Confidence*100)
 	}
 
 	if apply {
 		return applyDetect(results)
 	}
 	return nil
+}
+
+type generatedExecProvider struct {
+	Type     string `yaml:"type"`
+	Name     string `yaml:"name"`
+	StartCmd string `yaml:"start"`
+	StopCmd  string `yaml:"stop"`
+	Health   struct {
+		Cmd string `yaml:"cmd"`
+	} `yaml:"health"`
+	Timeout int `yaml:"timeout"`
+}
+
+// detectedExecProviderYAML renders the placeholder exec config for one
+// detected framework. Names are strict instance identifiers before they are
+// used in a file name; paths can still contain shell or YAML metacharacters
+// because operator home directories are outside c4's control, so both shell
+// quoting and YAML encoding come from real encoders rather than interpolation.
+func detectedExecProviderYAML(res detect.DetectionResult) ([]byte, error) {
+	if err := provider.ValidateInstanceName(res.Name); err != nil {
+		return nil, err
+	}
+	doc := generatedExecProvider{
+		Type:     "exec",
+		Name:     res.Name,
+		StartCmd: "echo " + provider.ShellQuote(fmt.Sprintf("start %s — configure me in %s", res.Name, res.Path)),
+		StopCmd:  "echo " + provider.ShellQuote("stop "+res.Name),
+		Timeout:  30,
+	}
+	doc.Health.Cmd = "echo ok"
+	return yaml.Marshal(doc)
 }
 
 func applyDetect(results []detect.DetectionResult) error {
@@ -75,7 +107,7 @@ func applyDetect(results []detect.DetectionResult) error {
 	}
 
 	providersDir := filepath.Join(home, ".c4", "providers")
-	if err := config.EnsureDir(providersDir); err != nil {
+	if err := config.EnsurePrivateDir(providersDir); err != nil {
 		return fmt.Errorf("create providers dir: %w", err)
 	}
 
@@ -86,24 +118,27 @@ func applyDetect(results []detect.DetectionResult) error {
 			// Skip exec — already configured
 			continue
 		}
-		// Auto-generate exec provider YAML for detected C2s
-		yamlPath := filepath.Join(providersDir, res.Name+".yaml")
-		if _, err := os.Stat(yamlPath); err == nil {
-			continue // already exists
+		content, err := detectedExecProviderYAML(res)
+		if err != nil {
+			fmt.Printf("  Skipped %s: invalid provider name\n", sanitizeField(res.Name))
+			continue
 		}
-
-		safeName := res.Name
-		content := fmt.Sprintf(`type: exec
-name: "%s"
-start: "echo 'start %s — configure me in %s'"
-stop: "echo 'stop %s'"
-health:
-  cmd: "echo ok"
-timeout: 30
-`, safeName, safeName, res.Path, safeName)
-
-		if err := os.WriteFile(yamlPath, []byte(content), 0o600); err != nil {
+		yamlPath := filepath.Join(providersDir, res.Name+".yaml")
+		file, err := os.OpenFile(yamlPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			if os.IsExist(err) {
+				continue // already exists, including as a symlink
+			}
+			return fmt.Errorf("create %s: %w", yamlPath, err)
+		}
+		if _, err := file.Write(content); err != nil {
+			_ = file.Close()
+			_ = os.Remove(yamlPath)
 			return fmt.Errorf("write %s: %w", yamlPath, err)
+		}
+		if err := file.Close(); err != nil {
+			_ = os.Remove(yamlPath)
+			return fmt.Errorf("close %s: %w", yamlPath, err)
 		}
 		fmt.Printf("  Created %s\n", yamlPath)
 		applied++

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -53,16 +54,20 @@ func loadExecProviders() ([]*execprovider.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := home + "/.c4/providers"
-	configs, err := execprovider.LoadDir(dir)
-	if err != nil {
-		return nil, err
+	dir := filepath.Join(home, ".c4", "providers")
+	if _, statErr := os.Stat(dir); statErr == nil {
+		if err := config.EnsurePrivateDir(dir); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("inspect exec provider directory %q: %w", dir, statErr)
 	}
+	configs, err := execprovider.LoadDir(dir)
 	var providers []*execprovider.Provider
 	for _, cfg := range configs {
 		providers = append(providers, execprovider.New(cfg))
 	}
-	return providers, nil
+	return providers, err
 }
 
 // statusCmd shows the status of C2 instances.

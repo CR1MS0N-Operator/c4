@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -79,6 +80,69 @@ func TestSetRejectsUnreadableConfig(t *testing.T) {
 	}
 }
 
+func TestEnsurePrivateFileTightensExistingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c4.toml")
+	if err := os.WriteFile(path, []byte("[mythic]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateFile(path); err != nil {
+		t.Fatalf("EnsurePrivateFile: %v", err)
+	}
+	if got := mode(t, path); got != 0o600 {
+		t.Fatalf("file mode = %o, want 600", got)
+	}
+}
+
+func TestEnsurePrivateFilePreservesOwnerReadOnlyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c4.toml")
+	if err := os.WriteFile(path, []byte("[mythic]\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateFile(path); err != nil {
+		t.Fatalf("EnsurePrivateFile: %v", err)
+	}
+	if got := mode(t, path); got != 0o400 {
+		t.Fatalf("private read-only file mode = %o, want unchanged 400", got)
+	}
+}
+
+func TestEnsurePrivateDirTightensExistingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "providers")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDir(dir); err != nil {
+		t.Fatalf("EnsurePrivateDir: %v", err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Fatalf("dir mode = %o, want 700", got)
+	}
+}
+
+func TestEnsurePrivateDirDoesNotChmodSymlinkTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a filesystem symlink")
+	}
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "providers")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDir(link); err == nil {
+		t.Fatal("symlink to a permissive directory must not be accepted silently")
+	}
+	if got := mode(t, target); got != 0o755 {
+		t.Fatalf("symlink target mode changed to %o", got)
+	}
+}
+
 func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 	old := syscall.Umask(0o022)
 	defer syscall.Umask(old)
@@ -95,6 +159,260 @@ func TestInitCreatesPrivateFileAndDirs(t *testing.T) {
 		if got := mode(t, d); got != 0o700 {
 			t.Errorf("%s mode = %o, want 700", d, got)
 		}
+	}
+}
+
+func TestInitTightensPreexistingDefaultDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".c4")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(dir, "c4.toml")); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Fatalf("default config dir mode = %o, want 700", got)
+	}
+}
+
+func TestInitDoesNotTightenCustomDirNamedC4(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".c4")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(dir, "operator.toml")); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := mode(t, dir); got != 0o750 {
+		t.Fatalf("custom config dir mode changed to %o", got)
+	}
+	if got := mode(t, filepath.Join(dir, "providers")); got != 0o700 {
+		t.Fatalf("providers mode = %o, want 700", got)
+	}
+}
+
+func TestInitThroughDefaultSymlinkTargetPreservesSharedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a filesystem symlink")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(t.TempDir(), "team-state")
+	if err := os.Mkdir(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Init(filepath.Join(target, "operator.toml")); err != nil {
+		t.Fatalf("Init through direct target path: %v", err)
+	}
+	if got := mode(t, target); got != 0o750 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
+func TestInitThroughHomeAliasStillGuardsSymlinkedDefaultDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	if err := os.Mkdir(realHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	homeAlias := filepath.Join(base, "home-alias")
+	if err := os.Symlink(realHome, homeAlias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeAlias)
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(realHome, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	configPath := filepath.Join(realHome, ".c4", "c4.toml")
+	err := Init(configPath)
+	if err == nil {
+		t.Fatal("Init wrote through a permissive symlinked default state directory reached by a home alias")
+	}
+	if _, statErr := os.Lstat(configPath); !os.IsNotExist(statErr) {
+		t.Fatalf("config exists after refused initialization: %v", statErr)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
+func TestInitThroughSeparateSymlinkToSameTargetIsCustom(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	customParent := filepath.Join(base, "custom")
+	if err := os.Mkdir(customParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customLink := filepath.Join(customParent, ".c4")
+	if err := os.Symlink(shared, customLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(filepath.Join(customLink, "operator.toml")); err != nil {
+		t.Fatalf("separate custom symlink must not inherit the default-path symlink refusal: %v", err)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
+func TestInitDoesNotLexicallyTreatSymlinkParentTraversalAsDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	customState := filepath.Join(base, ".c4")
+	if err := os.Mkdir(customState, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(customState, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	rawConfig := filepath.Join(home, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + ".c4" + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err != nil {
+		t.Fatalf("kernel-order custom state path must not be blocked as default: %v", err)
+	}
+	if got := mode(t, customState); got != 0o750 {
+		t.Fatalf("custom state directory mode changed to %o", got)
+	}
+}
+
+func TestInitKernelDefaultThroughSymlinkParentTraversalStillGuarded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses filesystem symlinks")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	homeChild := filepath.Join(home, "child")
+	if err := os.MkdirAll(homeChild, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(homeChild, filepath.Join(outside, "link")); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(base, "team-state")
+	if err := os.Mkdir(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(home, ".c4")); err != nil {
+		t.Fatal(err)
+	}
+
+	rawConfig := filepath.Join(outside, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + ".c4" + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err == nil {
+		t.Fatal("kernel-order path to symlinked default .c4 succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(shared, "operator.toml")); !os.IsNotExist(err) {
+		t.Fatalf("config file exists through shared default symlink: %v", err)
+	}
+	if got := mode(t, shared); got != 0o770 {
+		t.Fatalf("shared symlink target mode changed to %o", got)
+	}
+}
+
+func TestInitBareFilenameInsideDefaultDirTightensIt(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	stateDir := filepath.Join(home, ".c4")
+	if err := os.MkdirAll(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Chdir(stateDir)
+
+	if err := Init("operator.toml"); err != nil {
+		t.Fatalf("bare filename inside default state dir: %v", err)
+	}
+	if got := mode(t, stateDir); got != 0o700 {
+		t.Fatalf("default state directory mode = %o, want 700", got)
+	}
+}
+
+func TestInitDotTerminatedDefaultDirStillTightensIt(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	stateDir := filepath.Join(home, ".c4")
+	if err := os.MkdirAll(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	rawConfig := stateDir + string(filepath.Separator) + "." + string(filepath.Separator) + "operator.toml"
+	if err := Init(rawConfig); err != nil {
+		t.Fatalf("dot-terminated default state dir: %v", err)
+	}
+	if got := mode(t, stateDir); got != 0o700 {
+		t.Fatalf("default state directory mode = %o, want 700", got)
 	}
 }
 
@@ -253,6 +571,27 @@ func TestDefaultConfigIncludesLoopbackSliverDaemon(t *testing.T) {
 	}
 	if !filepath.IsAbs(cfg.Sliver.RootDir) || !filepath.IsAbs(cfg.Sliver.LogPath) {
 		t.Errorf("Sliver paths are not absolute: root=%q log=%q", cfg.Sliver.RootDir, cfg.Sliver.LogPath)
+	}
+}
+
+func TestDefaultConfigWithoutHomeDoesNotUseWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("home resolution differs on Windows")
+	}
+	t.Setenv("HOME", "")
+	cfg := DefaultConfig()
+	for name, path := range map[string]string{
+		"defaults.data_dir":  cfg.Defaults.DataDir,
+		"mythic.local_path":  cfg.Mythic.LocalPath,
+		"mythic.data_dir":    cfg.Mythic.DataDir,
+		"adaptix.local_path": cfg.Adaptix.LocalPath,
+		"sliver.root_dir":    cfg.Sliver.RootDir,
+		"sliver.log_path":    cfg.Sliver.LogPath,
+		"docker.compose_dir": cfg.Docker.ComposeDir,
+	} {
+		if path != "" {
+			t.Errorf("%s = %q, want empty fail-closed path", name, path)
+		}
 	}
 }
 

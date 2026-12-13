@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -57,17 +58,7 @@ func InstanceConfigWithBase(base config.SliverConfig, name string) (config.Slive
 // ValidateInstanceName rejects names that could escape the configured root or
 // collide with supervisor state for a different instance.
 func ValidateInstanceName(name string) error {
-	if name == "" || len(name) > 63 {
-		return fmt.Errorf("instance name must be 1-63 characters")
-	}
-	for i, r := range name {
-		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			i > 0 && (r == '.' || r == '_' || r == '-')
-		if !ok {
-			return fmt.Errorf("instance name %q must contain only letters, digits, '.', '_' or '-' and start with a letter or digit", name)
-		}
-	}
-	return nil
+	return provider.ValidateInstanceName(name)
 }
 
 func NewProvider(name string, cfg config.SliverConfig, baseRoots ...string) *Provider {
@@ -115,8 +106,8 @@ func (p *Provider) Deploy(ctx context.Context) error {
 	if err := p.Connect(ctx); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(p.cfg.RootDir, config.DirMode); err != nil {
-		return fmt.Errorf("create Sliver root %q: %w", p.cfg.RootDir, err)
+	if err := config.EnsurePrivateDir(p.cfg.RootDir); err != nil {
+		return fmt.Errorf("create private Sliver root %q: %w", p.cfg.RootDir, err)
 	}
 	if err := p.supervisor().Deploy(ctx); err != nil {
 		return fmt.Errorf("deploy Sliver %q: %w", p.name, err)
@@ -392,24 +383,13 @@ func (p *Provider) probeListener(ctx context.Context) error {
 }
 
 func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+	return provider.ShellQuote(value)
 }
 
 // unsafeRootDir rejects locations whose recursive deletion could destroy the
-// operator's machine state rather than one Sliver instance. The comparisons
-// use the live user's home and temp directory rather than fixed machine paths.
+// operator's machine state rather than one Sliver instance.
 func unsafeRootDir(path string) bool {
-	clean := filepath.Clean(path)
-	if filepath.Dir(clean) == clean {
-		return true
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && samePath(clean, home) {
-		return true
-	}
-	if temp := os.TempDir(); temp != "" && samePath(clean, temp) {
-		return true
-	}
-	return false
+	return provider.UnsafePurgePath(path)
 }
 
 // parentPath returns the lexical parent without cleaning away a ".." element.
@@ -428,130 +408,12 @@ func parentPath(path string) string {
 	return "."
 }
 
-// resolveFilesystemPath resolves symlinks in the same order as the kernel,
-// including path components that do not exist yet. Lexical cleaning is not
-// equivalent for a symlink followed by "..", and a dangling symlink is not a
-// verified ancestor: either failure is rejected instead of guessing a fallback.
 func resolveFilesystemPath(path string) (string, error) {
-	if path == "" {
-		return "", fmt.Errorf("path must not be empty")
-	}
-	if !filepath.IsAbs(path) {
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		path = abs
-	}
-	resolved, err := resolveAbsoluteFilesystemPath(path, 0)
-	if err != nil {
-		return "", err
-	}
-	return resolved.path, nil
-}
-
-type resolvedFilesystemPath struct {
-	path    string
-	missing bool
-}
-
-func resolveAbsoluteFilesystemPath(path string, linksWalked int) (resolvedFilesystemPath, error) {
-	root, components := splitAbsolutePath(path)
-	return resolvePathComponents(root, components, linksWalked)
-}
-
-func splitAbsolutePath(path string) (string, []string) {
-	volume := filepath.VolumeName(path)
-	rest := strings.TrimPrefix(path, volume)
-	root := volume
-	if strings.HasPrefix(rest, string(filepath.Separator)) {
-		root += string(filepath.Separator)
-		rest = strings.TrimLeft(rest, string(filepath.Separator))
-	}
-	var components []string
-	for _, component := range strings.Split(rest, string(filepath.Separator)) {
-		if component == "" || component == "." {
-			continue
-		}
-		components = append(components, component)
-	}
-	return root, components
+	return provider.ResolveFilesystemPath(path)
 }
 
 func joinRawPath(dir, element string) string {
-	if dir == "" || strings.HasSuffix(dir, string(filepath.Separator)) {
-		return dir + element
-	}
-	return dir + string(filepath.Separator) + element
-}
-
-func resolvePathComponents(current string, components []string, linksWalked int) (resolvedFilesystemPath, error) {
-	if linksWalked > 255 {
-		return resolvedFilesystemPath{}, fmt.Errorf("too many symlinks resolving path")
-	}
-	if len(components) == 0 {
-		return resolvedFilesystemPath{path: filepath.Clean(current)}, nil
-	}
-
-	component := components[0]
-	remaining := components[1:]
-	if component == ".." {
-		if parent := filepath.Dir(current); parent != current {
-			current = parent
-		}
-		return resolvePathComponents(current, remaining, linksWalked)
-	}
-
-	next := joinRawPath(current, component)
-	info, err := os.Lstat(next)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return resolvedFilesystemPath{}, err
-		}
-		for _, later := range remaining {
-			if later == ".." {
-				return resolvedFilesystemPath{}, fmt.Errorf("cannot traverse %q through missing component %q", later, next)
-			}
-		}
-		missing := next
-		for _, later := range remaining {
-			missing = joinRawPath(missing, later)
-		}
-		return resolvedFilesystemPath{path: filepath.Clean(missing), missing: true}, nil
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(next)
-		if err != nil {
-			return resolvedFilesystemPath{}, err
-		}
-		targetPath := target
-		if !filepath.IsAbs(targetPath) {
-			targetPath = joinRawPath(current, targetPath)
-		}
-		resolvedTarget, err := resolveAbsoluteFilesystemPath(targetPath, linksWalked+1)
-		if err != nil {
-			return resolvedFilesystemPath{}, err
-		}
-		if resolvedTarget.missing {
-			return resolvedFilesystemPath{}, fmt.Errorf("symlink %q points to unavailable path %q", next, target)
-		}
-		if len(remaining) > 0 {
-			info, err := os.Lstat(resolvedTarget.path)
-			if err != nil {
-				return resolvedFilesystemPath{}, err
-			}
-			if !info.IsDir() {
-				return resolvedFilesystemPath{}, fmt.Errorf("symlink %q points to non-directory %q", next, resolvedTarget.path)
-			}
-		}
-		return resolvePathComponents(resolvedTarget.path, remaining, linksWalked+1)
-	}
-
-	if !info.IsDir() && len(remaining) > 0 {
-		return resolvedFilesystemPath{}, fmt.Errorf("path component %q is not a directory", next)
-	}
-	return resolvePathComponents(next, remaining, linksWalked)
+	return provider.JoinRawPath(dir, element)
 }
 
 func samePath(a, b string) bool {
@@ -566,7 +428,47 @@ func samePath(a, b string) bool {
 		}
 		return filepath.Clean(resolved)
 	}
-	return resolve(a) == resolve(b)
+	a, b = resolve(a), resolve(b)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func resolvedOverlapPath(path string) (string, error) {
+	resolved, err := resolveFilesystemPath(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(resolved), nil
+}
+
+func pathWithin(candidate, root string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		candidate = strings.ToLower(candidate)
+		root = strings.ToLower(root)
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// pathsOverlap reports whether either path contains the other. Unlike the
+// validation-only helper below, resolution failure is explicit so purge
+// checks can fail closed instead of treating an unknown live daemon root as
+// non-overlapping.
+func pathsOverlap(a, b string) (bool, error) {
+	a, err := resolvedOverlapPath(a)
+	if err != nil {
+		return false, err
+	}
+	b, err = resolvedOverlapPath(b)
+	if err != nil {
+		return false, err
+	}
+	return pathWithin(a, b) || pathWithin(b, a), nil
 }
 
 // samePathOrDescendant reports whether candidate is root or inside it. Purge
@@ -585,11 +487,7 @@ func samePathOrDescendant(candidate, root string) bool {
 	if candidate == "" || root == "" {
 		return false
 	}
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil {
-		return false
-	}
-	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	return pathWithin(candidate, root)
 }
 
 var _ provider.Provider = (*Provider)(nil)

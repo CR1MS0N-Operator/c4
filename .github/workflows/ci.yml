@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   go-build:
     name: Go build + vet
@@ -20,5 +23,5 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -race ./...
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194 # govulncheck v1.11.0
       - run: govulncheck ./...

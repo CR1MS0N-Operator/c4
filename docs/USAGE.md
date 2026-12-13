@@ -68,7 +68,7 @@ printf '%s' "$SECRET" | c4 config set mythic.hasura_secret -  # any platform: re
 
 The no-echo prompt is Linux-only; on other platforms pipe the value on stdin with the `-` form. Non-secret keys may be set directly, for example `c4 config set mythic.host 192.0.2.5`.
 
-C4 currently reads the secret only from `c4.toml`. Although some error text mentions `C4_MYTHIC_HASURA_SECRET`, no environment-variable override is wired into the current config loader.
+C4 reads the secret only from `c4.toml`; no environment-variable override is wired into the config loader.
 
 Inspect status after configuring the connection:
 
@@ -129,7 +129,7 @@ health:
 timeout: 30
 ```
 
-Custom C2 tools use the same mechanism with their own names and commands. Names of native providers (`mythic` and `sliver`) are reserved for the native lifecycle implementations; an exec-provider YAML with one of those names does not override them.
+Custom C2 tools use the same mechanism with their own names and commands. Names of native providers (`mythic`, `adaptix`, and `sliver`) are reserved for the native lifecycle implementations; an exec-provider YAML with one of those names does not override them.
 
 ## Command reference
 

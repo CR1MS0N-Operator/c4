@@ -38,3 +38,14 @@ func killPID(pid int) error {
 	}
 	return p.Kill()
 }
+
+// The standard library has no portable interprocess lock on non-POSIX
+// platforms. Lifecycle state there remains best-effort, as process-group
+// identity verification already is.
+func lockProviderFile(_ *os.File) error {
+	return nil
+}
+
+func unlockProviderFile(file *os.File) error {
+	return file.Close()
+}

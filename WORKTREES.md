@@ -2,7 +2,7 @@
 
 C4 dispatches work through **treehouse**, a pool of reusable git worktrees under
 `~/.treehouse/` (this repo's pool is pinned by [`treehouse.toml`](treehouse.toml):
-`root`, `max_trees`, `base_branch = "main"`).
+`max_trees`, `base_branch = "main"`; the root stays per-operator).
 
 **The shared checkout at `~/Projects/c4` is never a work surface.** Another
 session may be using it at any moment. A dispatched worker touches only the
