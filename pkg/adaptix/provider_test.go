@@ -473,6 +473,62 @@ func TestStatusLifecycleReportsRunningRuntime(t *testing.T) {
 	}
 }
 
+func TestStatusWithAddressReusesProjectInventory(t *testing.T) {
+	path := checkout(t)
+	profile := filepath.Join(path, "operator-profile.yaml")
+	if err := os.WriteFile(profile, []byte("Teamserver:\n  interface: \"127.0.0.1\"\n  port: 8443\n  password: \"override-password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &fakeCompose{
+		containerStates: []docker.ContainerState{{ID: "runtime-container", Name: "adaptix-runtime", Service: RuntimeService, State: "running"}},
+		mountSource:     profile,
+	}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	status, err := p.StatusWithAddress(context.Background())
+	if err != nil {
+		t.Fatalf("StatusWithAddress: %v", err)
+	}
+	if status.Address != "127.0.0.1:8443" {
+		t.Fatalf("Address = %q, want mounted profile address", status.Address)
+	}
+	statesCalls := 0
+	mountCalls := 0
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "states:") {
+			statesCalls++
+		}
+		if strings.HasPrefix(call, "mount-source:") {
+			mountCalls++
+		}
+	}
+	if statesCalls != 1 || mountCalls != 1 {
+		t.Fatalf("runtime calls = %v, want one project inventory and one mount inspection", runtime.calls)
+	}
+}
+
+func TestStatusDoesNotResolveAddress(t *testing.T) {
+	path := checkout(t)
+	runtime := &fakeCompose{
+		containerStates: []docker.ContainerState{{ID: "runtime-container", Name: "adaptix-runtime", Service: RuntimeService, State: "running"}},
+		mountSourceErr:  errors.New("mount inspection must not run"),
+	}
+	p := testProvider(path, &fakeCompose{}, runtime)
+
+	status, err := p.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Address != "" {
+		t.Fatalf("Status unexpectedly resolved address %q", status.Address)
+	}
+	for _, call := range runtime.calls {
+		if strings.HasPrefix(call, "mount-source:") {
+			t.Fatalf("Status resolved the runtime mount: %v", runtime.calls)
+		}
+	}
+}
+
 func TestStatusLifecycleReportsAbsentProject(t *testing.T) {
 	path := checkout(t)
 	p := testProvider(path, &fakeCompose{}, &fakeCompose{})

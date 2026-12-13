@@ -52,11 +52,13 @@ type composeControl interface {
 
 // LifecycleStatus describes the Adaptix runtime container in one Compose
 // project. Deployed distinguishes "no project" from a deployed but stopped
-// or degraded runtime.
+// or degraded runtime. Address is populated only when the caller asks for
+// it with StatusWithAddress.
 type LifecycleStatus struct {
 	Deployed bool
 	Status   provider.Status
 	Message  string
+	Address  string
 }
 
 // AdaptixProvider manages an AdaptixC2 source checkout through its upstream
@@ -394,6 +396,17 @@ func (p *AdaptixProvider) Destroy(ctx context.Context) error {
 // their compose service label so one-shot build containers from an
 // interrupted deploy never make the runtime look healthy.
 func (p *AdaptixProvider) Status(ctx context.Context) (*LifecycleStatus, error) {
+	return p.status(ctx, false)
+}
+
+// StatusWithAddress is Status plus the address declared by the profile
+// actually mounted into the runtime container. It reuses the project
+// inventory already fetched for status instead of listing the project again.
+func (p *AdaptixProvider) StatusWithAddress(ctx context.Context) (*LifecycleStatus, error) {
+	return p.status(ctx, true)
+}
+
+func (p *AdaptixProvider) status(ctx context.Context, includeAddress bool) (*LifecycleStatus, error) {
 	if p.cfg.LocalPath == "" {
 		return nil, fmt.Errorf("adaptix.local_path not set in config")
 	}
@@ -424,24 +437,30 @@ func (p *AdaptixProvider) Status(ctx context.Context) (*LifecycleStatus, error) 
 		}, nil
 	}
 
+	var status *LifecycleStatus
 	state := strings.ToLower(runtimeState.State)
 	if state == "running" {
-		return &LifecycleStatus{
+		status = &LifecycleStatus{
 			Deployed: true,
 			Status:   provider.StatusRunning,
 			Message:  fmt.Sprintf("runtime container %s is running", runtimeState.Name),
-		}, nil
-	}
-	if runtimeState.Status != "" {
-		state = fmt.Sprintf("%s (%s)", runtimeState.State, runtimeState.Status)
+		}
 	} else {
-		state = runtimeState.State
+		if runtimeState.Status != "" {
+			state = fmt.Sprintf("%s (%s)", runtimeState.State, runtimeState.Status)
+		} else {
+			state = runtimeState.State
+		}
+		status = &LifecycleStatus{
+			Deployed: true,
+			Status:   provider.StatusStopped,
+			Message:  fmt.Sprintf("runtime container %s is %s", runtimeState.Name, state),
+		}
 	}
-	return &LifecycleStatus{
-		Deployed: true,
-		Status:   provider.StatusStopped,
-		Message:  fmt.Sprintf("runtime container %s is %s", runtimeState.Name, state),
-	}, nil
+	if includeAddress {
+		status.Address = p.runtimeAddressForContainer(ctx, runtimeState.ID)
+	}
+	return status, nil
 }
 
 // Health reports the lifecycle health of the runtime container. Adaptix does
@@ -505,6 +524,14 @@ func (p *AdaptixProvider) Address() string {
 	return ""
 }
 
+func (p *AdaptixProvider) runtimeAddressForContainer(ctx context.Context, containerID string) string {
+	path, err := p.runtime.ContainerMountSource(ctx, containerID, runtimeProfileTarget)
+	if err != nil {
+		return ""
+	}
+	return profileAddress(path)
+}
+
 // RuntimeAddress resolves the address from the profile actually mounted into
 // the runtime service. It returns empty rather than falling back to the
 // generated default when that effective mount cannot be resolved, because a
@@ -518,11 +545,7 @@ func (p *AdaptixProvider) RuntimeAddress(ctx context.Context) string {
 		if state.Service != RuntimeService {
 			continue
 		}
-		path, err := p.runtime.ContainerMountSource(ctx, state.ID, runtimeProfileTarget)
-		if err != nil {
-			return ""
-		}
-		return profileAddress(path)
+		return p.runtimeAddressForContainer(ctx, state.ID)
 	}
 	return ""
 }

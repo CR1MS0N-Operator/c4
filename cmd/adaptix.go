@@ -132,9 +132,9 @@ func collectAdaptixStatus(name string) healthStatus {
 		return healthStatus{name: name, c2Type: "Adaptix", status: "Error", message: err.Error()}
 	}
 
-	status, err := p.Status(ctx)
+	status, err := p.StatusWithAddress(ctx)
 	if err != nil {
-		return healthStatus{name: name, c2Type: "Adaptix", status: "Error", host: p.RuntimeAddress(ctx), message: err.Error()}
+		return healthStatus{name: name, c2Type: "Adaptix", status: "Error", message: err.Error()}
 	}
 
 	state := "Stopped"
@@ -142,7 +142,7 @@ func collectAdaptixStatus(name string) healthStatus {
 	if !status.Deployed {
 		state = "Not deployed"
 	} else {
-		host = p.RuntimeAddress(ctx)
+		host = status.Address
 		if status.Status == provider.StatusRunning {
 			state = "Running"
 		}
