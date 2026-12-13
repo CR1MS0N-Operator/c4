@@ -46,7 +46,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - Exec-provider process groups are signalled only after a random per-deploy token is verified through `/proc`, preventing a recycled process group id from being killed
 - Mythic data deletion is separately confirmed even with `--force` and is blocked when any running or stopped container still mounts the configured data directory
 - The Mythic Compose template requires explicit `MYTHIC_ADMIN_PASSWORD`, `MYTHIC_POSTGRES_PASSWORD`, and `MYTHIC_RABBITMQ_PASSWORD` values; its PostgreSQL and RabbitMQ image references are pinned by digest
-- Shared workflow references are pinned to commit SHAs, CI declares `contents: read`, the Go toolchain comes from `go.mod`, and govulncheck is version-pinned
+- Deterministic secscan scanning is enforced in CI with a fail-on-low policy and no accepted-risk baseline; local scan reports are documented as private operator artifacts
 
 ### Fixed
 - Exec-provider connection validation no longer rejects valid quoted, redirected, or environment-assigned shell commands; malformed shell syntax is rejected before use
