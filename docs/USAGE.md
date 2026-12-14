@@ -1,6 +1,6 @@
 # Using C4
 
-[← Project overview](../README.md) · [Architecture](../ARCHITECTURE.md) · [Security](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)
+[← Project overview](../README.md) · [Security](../SECURITY.md)
 
 ## Requirements
 
