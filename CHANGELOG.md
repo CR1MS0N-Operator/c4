@@ -14,6 +14,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - WORKTREES.md — dispatch isolation runbook for treehouse worktrees (branch-before-commit, commit-in-worktree, reachability check)
 - `treehouse.toml` — explicit worktree pool config (`max_trees`, `base_branch = "main"`) with a per-operator default root
 - Weekly Dependabot coverage for Go modules and GitHub Actions, plus gofmt, race-test, and govulncheck CI gates
+- Security threat model, operator security guide, deterministic secscan policy, workflow, and repository configuration
 - Mythic teardown: `c4 destroy mythic` removes the Compose project and non-external volumes, including retired project-labeled volumes, then offers a guarded data-directory purge
 - Exec-provider lifecycle state: detached process groups, per-provider logs, and Linux token-verified process-group teardown
 
@@ -49,6 +50,7 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 - Exec-provider process groups are signalled only after a random per-deploy token is verified through `/proc`, preventing a recycled process group id from being killed
 - Mythic data deletion is separately confirmed even with `--force` and is blocked when any running or stopped container still mounts the configured data directory
 - The Mythic Compose template requires explicit `MYTHIC_ADMIN_PASSWORD`, `MYTHIC_POSTGRES_PASSWORD`, and `MYTHIC_RABBITMQ_PASSWORD` values; its PostgreSQL and RabbitMQ image references are pinned by digest
+- Deterministic secscan scanning is enforced in CI with a fail-on-low policy and no accepted-risk baseline; local scan reports are documented as private operator artifacts
 
 ### Fixed
 - Exec-provider connection validation no longer rejects valid quoted, redirected, or environment-assigned shell commands; malformed shell syntax is rejected before use

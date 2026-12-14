@@ -1,6 +1,6 @@
 # C4 architecture
 
-[Project overview](README.md) · [Documentation wiki](docs/README.md) · [Usage guide](docs/USAGE.md) · [ADRs](docs/adr/README.md)
+[Project overview](README.md) · [Documentation wiki](docs/README.md) · [Usage guide](docs/USAGE.md) · [Threat model](docs/security/threat-model.md) · [ADRs](docs/adr/README.md)
 
 C4 is a local operator control plane for already-provisioned command-and-control infrastructure. It is not a framework installer, framework UI replacement, secret manager, or fleet orchestrator. Its architecture is shaped by three boundaries:
 
@@ -235,6 +235,10 @@ flowchart TD
 
 Configuration is trusted local operator input. It is not a plugin sandbox: exec-provider commands execute through a shell by design. The security boundary is therefore file ownership, explicit operator control, private config/state permissions, validated provider and instance names, and fail-closed lifecycle cleanup rather than command sandboxing.
 
+## Security model
+
+The maintained asset, attacker, boundary, and invariant analysis lives in the [threat model](docs/security/threat-model.md); this architecture document deliberately does not duplicate it. The enforcement points visible in the design above are private configuration and state permissions, verified Mythic TLS and redirect handling, GraphQL variables for untrusted strings, token-verified process identity, evidence-based teardown, constrained filesystem deletion, and sanitized operator output. Contributor scanning policy and triage rules live in [docs/security/secscan.md](docs/security/secscan.md).
+
 ## Status and output model
 
 - `c4 status` runs independent provider checks concurrently while preserving configured row order.
@@ -257,7 +261,7 @@ Required work is larger:
 3. Wire deploy/status/destroy routing and, where appropriate, start/stop.
 4. Define lifecycle ownership, data-purge boundaries, and unsupported API operations.
 5. Add tests for failure-closed behavior, not only happy paths.
-6. Update usage, architecture, ADRs, changelog, and roadmap state.
+6. Update usage, architecture, ADRs, security documentation when a trust boundary changes, changelog, and roadmap state.
 
 ### Improve provider parity
 

@@ -1,6 +1,6 @@
 # Using C4
 
-[← Documentation wiki](README.md) · [Quickstart](QUICKSTART.md) · [Configuration reference](CONFIGURATION.md) · [Architecture](../ARCHITECTURE.md)
+[← Documentation wiki](README.md) · [Quickstart](QUICKSTART.md) · [Configuration reference](CONFIGURATION.md) · [Architecture](../ARCHITECTURE.md) · [Security](../SECURITY.md)
 
 C4 is an operator control plane for already-provisioned C2 infrastructure. It separates three concerns on purpose:
 
@@ -16,7 +16,7 @@ C4 is an operator control plane for already-provisioned C2 infrastructure. It se
 - An existing [AdaptixC2](https://github.com/Adaptix-Framework/AdaptixC2) source checkout for Adaptix lifecycle commands.
 - A local `sliver-server` binary for Sliver lifecycle commands. C4 runs it in daemon mode but does not install Sliver or manage its operator client.
 
-C4 does not install Mythic, clone AdaptixC2, install Sliver, or provision framework credentials. Generic exec providers execute operator-supplied local commands; their prerequisites are the operator's responsibility.
+C4 does not install Mythic, clone AdaptixC2, install Sliver, or provision framework credentials. Generic exec providers execute operator-supplied local commands; their prerequisites are the operator's responsibility. Read the [operator security guide](security/operator-guide.md) before exposing any listener, Docker endpoint, or Mythic API beyond loopback.
 
 ## C2 support today
 

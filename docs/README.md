@@ -7,8 +7,9 @@ This directory is C4's in-repo wiki. It is organized around the way an operator,
 | Audience | Read first | Then |
 | --- | --- | --- |
 | New operator | [Quickstart](QUICKSTART.md) | [Usage guide](USAGE.md), [Configuration reference](CONFIGURATION.md) |
+| Operator hardening or exposing a service | [Operator security guide](security/operator-guide.md) | [Threat model](security/threat-model.md), [Security policy](../SECURITY.md) |
 | Operator debugging a deployment | [Troubleshooting](TROUBLESHOOTING.md) | Provider-specific sections in [Usage](USAGE.md) |
-| Contributor or reviewer | [Architecture](../ARCHITECTURE.md) | [ADRs](adr/README.md), [Contributing](../CONTRIBUTING.md) |
+| Contributor or reviewer | [Architecture](../ARCHITECTURE.md) | [ADRs](adr/README.md), [Contributing](../CONTRIBUTING.md), [Deterministic scanning](security/secscan.md) |
 | Maintainer planning work | [Roadmap](../ROADMAP.md) | [ADRs](adr/README.md), [Changelog](../CHANGELOG.md) |
 
 ## Core documentation
@@ -19,6 +20,13 @@ This directory is C4's in-repo wiki. It is organized around the way an operator,
 - [Architecture](../ARCHITECTURE.md) — package layout, runtime flow, provider boundary, lifecycle safety model, and Mermaid diagrams.
 - [Troubleshooting](TROUBLESHOOTING.md) — symptom-to-cause-to-fix guide for configuration, Compose, process, and TLS failures.
 - [Roadmap](../ROADMAP.md) — scoped, evidence-based directions derived from current repository gaps.
+
+## Security documentation
+
+- [Security policy](../SECURITY.md) — private vulnerability reporting, supported-version policy, authorized-use boundary, and contribution hardening expectations.
+- [Threat model](security/threat-model.md) — assets, trust boundaries, attacker profiles, and security invariants future changes must preserve.
+- [Operator security guide](security/operator-guide.md) — secure deployment and operation for adopters, especially before exposing any listener or endpoint.
+- [Deterministic scanning](security/secscan.md) — local and CI `secscan` usage, triage standards, suppression rules, and scanner pin updates.
 
 ## Decisions
 
@@ -35,7 +43,7 @@ Start with the [ADR index](adr/README.md). ADRs are historical records: update t
 ## Project reference
 
 - [Project README](../README.md) — front-door overview and support matrix.
-- [Security policy](../SECURITY.md) — private vulnerability reporting and authorized-use boundary.
+- [Security policy](../SECURITY.md) — vulnerability reporting and the entry point for security documentation.
 - [Contributing](../CONTRIBUTING.md) — development setup, checks, commit conventions, and guardrails.
 - [Changelog](../CHANGELOG.md) — release history and unreleased changes.
 - [Worktree runbook](../WORKTREES.md) — isolated dispatch workflow for treehouse workers.

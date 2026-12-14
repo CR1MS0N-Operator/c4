@@ -61,7 +61,7 @@ The provider is named `range-c2` so it cannot be mistaken for a real framework. 
 
 ## 3. Connect a real framework
 
-Choose the framework you already operate. Full prerequisites and lifecycle semantics are in the [usage guide](USAGE.md).
+Choose the framework you already operate. Full prerequisites and lifecycle semantics are in the [usage guide](USAGE.md). Before exposing any listener, Docker endpoint, or Mythic API beyond loopback, read the [operator security guide](security/operator-guide.md).
 
 ### Mythic
 

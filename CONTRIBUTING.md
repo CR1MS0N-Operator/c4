@@ -53,7 +53,7 @@ go test ./...
 ./c4 listener list
 ```
 
-Run `go vet ./... && go test ./...` before every commit. The current CI workflow checks gofmt, builds, vets, runs `go test -race ./...`, and runs govulncheck.
+Run `go vet ./... && go test ./...` before every commit. The current CI workflow checks gofmt, builds, vets, runs `go test -race ./...`, and runs govulncheck. Pull requests and pushes also run the deterministic `secscan` gate; see [docs/security/secscan.md](docs/security/secscan.md) for local invocation and triage rules.
 
 ## Code style
 
@@ -87,7 +87,7 @@ chore: bump Go 1.26
 2. Make micro-commits.
 3. Verify: `go build ./... && go vet ./... && go test ./...`.
 4. Review the diff before committing/PRing.
-5. Update user-facing docs when behavior changes: [docs/USAGE.md](docs/USAGE.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [ARCHITECTURE.md](ARCHITECTURE.md), relevant ADRs, [ROADMAP.md](ROADMAP.md), and the demo tape when visible CLI output changes.
+5. Update user-facing docs when behavior changes: [docs/USAGE.md](docs/USAGE.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [ARCHITECTURE.md](ARCHITECTURE.md), relevant ADRs, [ROADMAP.md](ROADMAP.md), the demo tape when visible CLI output changes, and the [security documentation](docs/security/threat-model.md) when a trust boundary or invariant changes.
 6. Open a PR against `main` with a summary of what changed and verification evidence.
 
 ### Dispatched workers (treehouse worktrees)
@@ -119,6 +119,7 @@ Full runbook: [WORKTREES.md](WORKTREES.md).
 - **Do not modify** `resources/compose/` templates without updating provider tests.
 - **Do not commit** secrets, API tokens, or live C2 configuration.
 - **Do not commit** default passwords — the Compose template requires explicit password environment variables and has no usable credential defaults.
+- **Do not use mutable GitHub Action or reusable-workflow references** — pin workflow `uses:` references to full commit SHAs.
 - **Documentation-only changes** stay documentation-only.
 
 ## Reporting issues

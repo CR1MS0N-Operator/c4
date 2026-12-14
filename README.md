@@ -86,7 +86,7 @@ c4 status mythic
 | [Roadmap](ROADMAP.md) | Scoped gaps and future directions |
 | [Contributing](CONTRIBUTING.md) | Local development, checks, and commit conventions |
 | [Changelog](CHANGELOG.md) | Release history |
-| [Security](SECURITY.md) | Private vulnerability reporting |
+| [Security](SECURITY.md) | Vulnerability reporting, threat model, secure operation, and deterministic scanning |
 | [Worktrees](WORKTREES.md) | Isolated development and dispatch workflow |
 
 ## Part of the toolset
