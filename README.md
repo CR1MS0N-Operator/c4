@@ -12,7 +12,7 @@ C4 is a Go CLI for operating C2 infrastructure: native Mythic lifecycle and Grap
 
 `Go` `Docker Compose` `GraphQL`
 
-[Get started](#get-started) · [Usage guide](docs/USAGE.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+[Get started](#get-started) · [Usage guide](docs/USAGE.md)
 
 ## What it does
 
@@ -65,11 +65,8 @@ c4 status mythic
 | Start here | What you will find |
 | --- | --- |
 | [Usage guide](docs/USAGE.md) | Requirements, configuration, commands, and Mythic TLS |
-| [Architecture](ARCHITECTURE.md) | Package layout, provider abstraction, and data flow |
-| [Contributing](CONTRIBUTING.md) | Local development, checks, and commit conventions |
 | [Changelog](CHANGELOG.md) | Release history |
 | [Security](SECURITY.md) | Vulnerability reporting, threat model, secure operation, and deterministic scanning |
-| [Worktrees](WORKTREES.md) | Isolated development and dispatch workflow |
 
 ## Part of the toolset
 
