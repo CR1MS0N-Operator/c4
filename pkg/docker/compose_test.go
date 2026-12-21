@@ -19,7 +19,7 @@ func TestNormalizeSocket(t *testing.T) {
 		// Schemeless values are TCP endpoints in docker's own parsing, bare
 		// hostnames included: docker supplies its default port for them.
 		"localhost:2375":    "tcp://localhost:2375",
-		"192.168.1.10:2376": "tcp://192.168.1.10:2376",
+		"192.0.2.10:2376": "tcp://192.0.2.10:2376",
 		"[::1]:2375":        "tcp://[::1]:2375",
 		"localhost":         "tcp://localhost",
 		"docker.sock":       "tcp://docker.sock",
