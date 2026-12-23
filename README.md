@@ -77,7 +77,7 @@ C4 is the control-plane project in [Darrius Grate's security and systems work](h
 
 - **[NightForge](https://github.com/CR1MS0N-Operator/nightforge)** — The operator workstation and validation harness.
 - **[Lant3rn](https://github.com/CR1MS0N-Operator/Lant3rn)** — Active Directory permission auditing.
-- **[Research](https://github.com/CR1MS0N-Operator/security-research)** — Raw research and technical analysis.
+- **[Research](https://azraelsecurity.vercel.app/research)** — Raw research and technical analysis.
 - **[Azrael Security](https://azraelsecurity.vercel.app)** — The public portfolio and technical writeups.
 
 ---
