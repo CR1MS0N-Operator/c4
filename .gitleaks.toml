@@ -1,0 +1,13 @@
+title = "c4 gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Environment variable name identifiers (not credential values) in pkg/config/config.go"
+paths = [
+  '''^pkg/config/config\.go$''',
+]
+regexes = [
+  '''C4_MYTHIC_HASURA_SECRET(_FILE)?''',
+]
