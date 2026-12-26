@@ -4,7 +4,11 @@ graphify-out/
 
 node_modules/
 
- dist/
+dist/
+
+# Local beads state (canonical tracking lives in ai-lab-vault/.beads)
+.beads/
+.beads.gate.lock
 
 *.log
 
