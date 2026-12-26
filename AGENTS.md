@@ -1,7 +1,7 @@
 # c4 — Agent Rules
 
 ## Purpose
-C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage an existing Mythic Docker Compose deployment, supervise a configured Sliver daemon, query Mythic through its Hasura GraphQL backend, detect Havoc/custom C2 installations, and wrap non-native tools in generic exec providers. A dedicated Havoc provider is not implemented.
+C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage existing Mythic and AdaptixC2 Docker Compose deployments, supervise a configured Sliver daemon, query Mythic through its Hasura GraphQL backend, detect Havoc/custom C2 installations, and wrap non-native tools in generic exec providers. A dedicated Havoc provider is not implemented.
 
 Pairs with [[nightforge]] (measurement/mobilization) and [[veil]] (validation substrate).
 
@@ -25,9 +25,9 @@ Authority: decision #289 and `~/Documents/ai-lab-vault/AGENTS.md` § "Language p
 ## Stack
 - **Language:** Go 1.26+
 - **CLI:** Cobra
-- **Orchestration:** Docker Compose against the existing project configured by `mythic.local_path` (`resources/compose/` is not rendered by the CLI today)
+- **Orchestration:** Docker Compose against the existing projects configured by `mythic.local_path` and `adaptix.local_path` (`resources/compose/` is not rendered by the CLI today)
 - **Backend:** Hasura GraphQL
-- **Providers:** Mythic (native), Sliver (native daemon lifecycle), exec (generic wrapper for Havoc/custom tools)
+- **Providers:** Mythic (native lifecycle + GraphQL API), AdaptixC2 (native lifecycle), Sliver (native daemon lifecycle), exec (generic wrapper for Havoc/custom tools)
 - **Config:** TOML
 
 ## Agent Architecture
@@ -41,10 +41,10 @@ go build -o c4 .
 go vet ./...
 go test ./...
 ./c4 detect              # scan host for installed C2 frameworks
-./c4 deploy <instance>   # Mythic compose up, Sliver daemon start, or an exec provider's detached start command
-./c4 start mythic|sliver # start the native Mythic or Sliver instance
-./c4 stop mythic|sliver  # stop the native Mythic or Sliver instance; data is kept
-./c4 destroy <instance>  # Mythic compose/volume teardown, Sliver daemon teardown, or exec-provider teardown
+./c4 deploy <instance>          # Mythic/Adaptix compose deploy, Sliver daemon start, or an exec provider's detached start command
+./c4 start mythic|adaptix|sliver # start the native Mythic, Adaptix, or Sliver instance
+./c4 stop mythic|adaptix|sliver  # stop the native Mythic, Adaptix, or Sliver instance; data is kept
+./c4 destroy <instance>          # native infrastructure or exec-provider teardown; host-data deletion stays separately confirmed
 ```
 
 ## Repository Layout
@@ -53,6 +53,7 @@ cmd/            CLI commands (Cobra)
 pkg/
   provider/     provider abstraction and shared types
   mythic/       Mythic provider implementation
+  adaptix/      AdaptixC2 lifecycle provider
   sliver/       Sliver daemon provider implementation
   execprovider/ generic shell-command provider and tracked process supervisor
   docker/       Docker Compose CLI wrapper
@@ -62,6 +63,7 @@ pkg/
   c4lib/        shared constants
 resources/
   compose/      Compose template assets (not rendered by current CLI commands)
+docs/           operator wiki, ADRs, troubleshooting, and terminal demo
 main.go
 go.mod
 ```
@@ -70,7 +72,7 @@ go.mod
 - **Commits:** Conventional Commits, one logical change per commit
 - **Go style:** `gofmt`, `go vet ./...`, no new globals without justification
 - **Providers:** New native C2 backends implement `pkg/provider/` and need explicit CLI wiring; generic command-backed tools can use exec-provider YAML without code changes
-- **Compose:** Mythic lifecycle commands use the existing Compose project at `mythic.local_path`; `resources/compose/` templates are assets, not part of the current deploy path
+- **Compose:** Mythic and Adaptix lifecycle commands use the existing projects at `mythic.local_path` and `adaptix.local_path`; `resources/compose/` templates are assets, not part of the current deploy path
 - **Tests:** Run `go test ./...` before every commit
 
 ## Guardrails

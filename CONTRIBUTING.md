@@ -1,12 +1,15 @@
 # Contributing to C4
 
-Thanks for contributing. C4 is the **C2 Control Center** of the CR1MS0N continuous adversarial validation platform — a Go CLI that manages an existing Mythic Docker Compose deployment, queries Mythic through its Hasura GraphQL backend, detects Sliver/Havoc/custom C2 installations, and wraps those non-Mythic tools in generic exec providers. Dedicated Sliver/Havoc providers are not implemented.
+Thanks for contributing. C4 is the **C2 Control Center** of the CR1MS0N continuous adversarial validation platform — a Go CLI that operates existing Mythic and AdaptixC2 Docker Compose projects, supervises configured Sliver daemons, queries Mythic through its Hasura GraphQL backend, detects Havoc/custom C2 installations, and wraps non-native tools in generic exec providers. A dedicated Havoc provider is not implemented. Before changing behavior, read [ARCHITECTURE.md](ARCHITECTURE.md), the relevant [ADR](docs/adr/README.md), and [docs/USAGE.md](docs/USAGE.md).
 
 ## Prerequisites
 
 - The Go toolchain required by [go.mod](go.mod)
-- Docker Engine 24+ with Docker Compose v2 for Mythic lifecycle work
+- Docker Engine 24+ with Docker Compose v2 for Mythic and AdaptixC2 lifecycle work
 - A Mythic Hasura GraphQL endpoint for API-command testing (optional for build/vet)
+- A local `sliver-server` binary for Sliver lifecycle testing (optional for build/vet)
+
+No real C2 installation is required for the compile/test suite or for regenerating the synthetic terminal demo in [docs/demo](docs/demo/README.md).
 
 ## Development setup
 
@@ -58,6 +61,8 @@ Run `go vet ./... && go test ./...` before every commit. The current CI workflow
 - Errors are values: wrap with `fmt.Errorf("...: %w", err)`; never swallow errors silently.
 - New native C2 backends implement `pkg/provider` and need explicit CLI wiring; generic command-backed tools can use exec-provider YAML without code changes.
 - Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`. `resources/compose` is a template asset and is not rendered by the current deploy path.
+- Adaptix lifecycle commands use the existing checkout configured by `adaptix.local_path`; its deploy/build, start, stop, and destroy semantics are not interchangeable with Mythic.
+- Sliver lifecycle commands use the process-supervision rules in `pkg/sliver`/`pkg/execprovider`; do not weaken token or root validation to simplify tests.
 - Config lives in `pkg/config`; defaults are written to `~/.c4/c4.toml` by `c4 init`.
 
 ## Commit conventions
@@ -82,7 +87,8 @@ chore: bump Go 1.26
 2. Make micro-commits.
 3. Verify: `go build ./... && go vet ./... && go test ./...`.
 4. Review the diff before committing/PRing.
-5. Open a PR against `main` with a summary of what changed and verification evidence.
+5. Update user-facing docs when behavior changes: [docs/USAGE.md](docs/USAGE.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [ARCHITECTURE.md](ARCHITECTURE.md), relevant ADRs, [ROADMAP.md](ROADMAP.md), the demo tape when visible CLI output changes, and the [security documentation](docs/security/threat-model.md) when a trust boundary or invariant changes.
+6. Open a PR against `main` with a summary of what changed and verification evidence.
 
 ### Dispatched workers (treehouse worktrees)
 
