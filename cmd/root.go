@@ -78,7 +78,11 @@ var rootCmd = &cobra.Command{
 			}
 			rootConfig = cfg
 		} else if os.IsNotExist(err) {
-			rootConfig = config.DefaultConfig()
+			cfg := config.DefaultConfig()
+			if err := cfg.ApplySecretOverrides(); err != nil {
+				return err
+			}
+			rootConfig = cfg
 		} else {
 			return fmt.Errorf("failed to stat config %q: %w", cfgFile, err)
 		}

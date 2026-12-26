@@ -139,7 +139,7 @@ These are the rules future changes must preserve. They are written against the i
 
 These are explicit boundaries or improvement areas, not accepted risks:
 
-- The Hasura secret currently lives only in `c4.toml`; there is no environment-variable or external secret-manager override. File permissions and host hardening are therefore critical.
+- The Hasura secret can be supplied via `C4_MYTHIC_HASURA_SECRET_FILE` (preferred: owner-only regular file, e.g. tmpfs or secret-manager mount), `C4_MYTHIC_HASURA_SECRET` (environment override), or `c4.toml` (`0600`). File permissions and host hardening remain critical, and invalid secret files fail closed.
 - Exec-provider commands are code-equivalent trusted configuration and are not sandboxed. This is a trust boundary adopters must understand, not input c4 can safely validate.
 - `insecure_skip_verify` exists for exceptional local testing because Mythic commonly uses self-signed certificates. It must remain explicit, visible, and mutually exclusive with stronger trust mechanisms.
 - AdaptixC2 upstream uses host networking and fixed container names. C4 validates credentials and lifecycle ownership but does not isolate the teamserver network.

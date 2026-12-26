@@ -16,6 +16,15 @@ const (
 	FileMode os.FileMode = 0o600
 	// DirMode is the mode of directories c4 creates for its config.
 	DirMode os.FileMode = 0o700
+
+	// EnvMythicHasuraSecretFile names a private (0600/0400) regular file holding
+	// the Mythic Hasura admin secret. Preferred over EnvMythicHasuraSecret.
+	EnvMythicHasuraSecretFile = "C4_MYTHIC_HASURA_SECRET_FILE"
+	// EnvMythicHasuraSecret holds an environment-variable override for the Mythic
+	// Hasura admin secret when EnvMythicHasuraSecretFile is unset.
+	EnvMythicHasuraSecret = "C4_MYTHIC_HASURA_SECRET"
+
+	maxSecretFileBytes = 4096
 )
 
 // Config is the top-level C4 configuration structure.
@@ -190,7 +199,50 @@ func Load(path string) (*Config, error) {
 	if err := cfg.expandPaths(); err != nil {
 		return nil, err
 	}
+	if err := cfg.ApplySecretOverrides(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// ApplySecretOverrides applies secret overrides with strict precedence:
+// C4_MYTHIC_HASURA_SECRET_FILE > C4_MYTHIC_HASURA_SECRET > c4.toml.
+// A misconfigured, non-regular, oversized, empty, or group/world-readable
+// secret file fails closed rather than falling back to c4.toml.
+func (c *Config) ApplySecretOverrides() error {
+	if rawPath := strings.TrimSpace(os.Getenv(EnvMythicHasuraSecretFile)); rawPath != "" {
+		expanded, err := ExpandPath(rawPath)
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvMythicHasuraSecretFile, err)
+		}
+		info, err := os.Stat(expanded)
+		if err != nil {
+			return fmt.Errorf("%s: inspect %q: %w", EnvMythicHasuraSecretFile, expanded, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s: %q must be a regular file", EnvMythicHasuraSecretFile, expanded)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("%s: %q has insecure permissions %03o (require owner-only, e.g. 0600 or 0400)", EnvMythicHasuraSecretFile, expanded, info.Mode().Perm())
+		}
+		if info.Size() > maxSecretFileBytes {
+			return fmt.Errorf("%s: %q exceeds %d byte limit", EnvMythicHasuraSecretFile, expanded, maxSecretFileBytes)
+		}
+		raw, err := os.ReadFile(expanded)
+		if err != nil {
+			return fmt.Errorf("%s: read %q: %w", EnvMythicHasuraSecretFile, expanded, err)
+		}
+		secret := strings.TrimRight(string(raw), "\r\n")
+		if strings.TrimSpace(secret) == "" {
+			return fmt.Errorf("%s: %q is empty", EnvMythicHasuraSecretFile, expanded)
+		}
+		c.Mythic.HasuraSecret = secret
+		return nil
+	}
+	if envVal := strings.TrimSpace(os.Getenv(EnvMythicHasuraSecret)); envVal != "" {
+		c.Mythic.HasuraSecret = envVal
+	}
+	return nil
 }
 
 // ExpandPath expands a leading "~" or "~/" to the user's home directory.
