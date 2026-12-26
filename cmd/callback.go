@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
@@ -67,6 +69,19 @@ func listMythicCallbacks() error {
 	callbacks, err := p.Callbacks(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to list callbacks: %w", err)
+	}
+
+	if isJSONOutput() {
+		clean := make([]provider.Callback, 0, len(callbacks))
+		for _, c := range callbacks {
+			c.ID = output.Sanitize(c.ID)
+			c.Listener = output.Sanitize(c.Listener)
+			c.Agent = output.Sanitize(c.Agent)
+			c.Host = output.Sanitize(c.Host)
+			c.User = output.Sanitize(c.User)
+			clean = append(clean, c)
+		}
+		return output.WriteJSON(os.Stdout, "callback list", clean)
 	}
 
 	if len(callbacks) == 0 {

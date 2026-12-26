@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/spf13/cobra"
 )
 
@@ -57,8 +59,20 @@ func deployMythic(name string) error {
 		return err
 	}
 
-	fmt.Printf("Mythic '%s' started at %s\n", name, localPath)
 	web, graphQL := mythicURLs(rootConfig.Mythic)
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "deploy", output.LifecycleResult{
+			Action:       "deploy",
+			C2:           "mythic",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Running",
+			Endpoint:     output.Sanitize(graphQL),
+			Message:      fmt.Sprintf("Web UI: %s", web),
+		})
+	}
+
+	fmt.Printf("Mythic '%s' started at %s\n", name, localPath)
 	fmt.Printf("  Web UI: %s\n", web)
 	fmt.Printf("  GraphQL: %s\n", graphQL)
 	return nil
@@ -100,6 +114,16 @@ func deployExec(name string) error {
 
 	if err := target.Deploy(ctx); err != nil {
 		return fmt.Errorf("deploy %s: %w", name, err)
+	}
+
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "deploy", output.LifecycleResult{
+			Action:       "deploy",
+			C2:           output.Sanitize(name),
+			Instance:     output.Sanitize(name),
+			ProviderKind: "exec",
+			Status:       "Running",
+		})
 	}
 
 	fmt.Printf("Exec provider '%s' started\n", name)

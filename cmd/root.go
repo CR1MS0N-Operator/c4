@@ -8,14 +8,16 @@ import (
 
 	"github.com/CR1MS0N-Operator/c4/pkg/c4lib"
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 )
 
 var (
-	cfgFile string
-	verbose bool
-	jsonLog bool
+	cfgFile      string
+	verbose      bool
+	jsonLog      bool
+	outputFormat string
 
 	// rootLogger is initialized in PersistentPreRunE and made available to subcommands.
 	rootLogger zerolog.Logger
@@ -24,6 +26,11 @@ var (
 	rootConfig *config.Config
 )
 
+func isJSONOutput() bool {
+	f, err := output.ParseFormat(outputFormat)
+	return err == nil && f == output.FormatJSON
+}
+
 // rootCmd is the base command for the C4 CLI.
 var rootCmd = &cobra.Command{
 	Use:     "c4",
@@ -31,6 +38,9 @@ var rootCmd = &cobra.Command{
 	Long:    `C4 is a command-line control center for managing C2 infrastructure such as Mythic, AdaptixC2, and Sliver.`,
 	Version: c4lib.Version,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if _, err := output.ParseFormat(outputFormat); err != nil {
+			return err
+		}
 		level := zerolog.InfoLevel
 		if verbose {
 			level = zerolog.DebugLevel
@@ -100,7 +110,8 @@ func Execute() {
 func init() {
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.c4/c4.toml)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "enable verbose (debug) logging")
-	rootCmd.PersistentFlags().BoolVar(&jsonLog, "json", false, "output logs as JSON")
+	rootCmd.PersistentFlags().BoolVar(&jsonLog, "json", false, "output logs as JSON on stderr")
+	rootCmd.PersistentFlags().StringVarP(&outputFormat, "output", "o", "text", "output format (text|json)")
 }
 
 func addSubcommands() {

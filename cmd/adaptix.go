@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/adaptix"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 )
 
@@ -38,8 +40,20 @@ func deployAdaptix(name string) error {
 		return fmt.Errorf("deploy Adaptix '%s': %w", name, err)
 	}
 
+	address := p.RuntimeAddress(ctx)
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "deploy", output.LifecycleResult{
+			Action:       "deploy",
+			C2:           "adaptix",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Running",
+			Endpoint:     output.Sanitize(address),
+		})
+	}
+
 	fmt.Printf("Adaptix '%s' deployed\n", name)
-	if address := p.RuntimeAddress(ctx); address != "" {
+	if address != "" {
 		fmt.Printf("  Teamserver listener: %s\n", sanitizeField(address))
 	} else {
 		fmt.Printf("  Teamserver profile: %s\n", filepath.Join(p.LocalPath(), "AdaptixServer", "server-dist", "profile.yaml"))
@@ -61,6 +75,15 @@ func startAdaptix(name string) error {
 	if err := p.Start(ctx); err != nil {
 		return fmt.Errorf("start Adaptix '%s': %w", name, err)
 	}
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "start", output.LifecycleResult{
+			Action:       "start",
+			C2:           "adaptix",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Running",
+		})
+	}
 	fmt.Printf("Adaptix '%s' started\n", name)
 	return nil
 }
@@ -78,6 +101,16 @@ func stopAdaptix(name string) error {
 
 	if err := p.Stop(ctx); err != nil {
 		return fmt.Errorf("stop Adaptix '%s': %w", name, err)
+	}
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "stop", output.LifecycleResult{
+			Action:       "stop",
+			C2:           "adaptix",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Stopped",
+			Message:      "containers kept; use destroy for full teardown",
+		})
 	}
 	fmt.Printf("Adaptix '%s' stopped (containers kept; use destroy for full teardown)\n", name)
 	return nil
@@ -113,6 +146,16 @@ func destroyAdaptix(p *adaptix.AdaptixProvider, force bool, reader *bufio.Reader
 	defer cancel()
 	if err := p.Destroy(ctx); err != nil {
 		return fmt.Errorf("destroy Adaptix '%s': %w", p.Name(), err)
+	}
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "destroy", output.LifecycleResult{
+			Action:       "destroy",
+			C2:           "adaptix",
+			Instance:     output.Sanitize(p.Name()),
+			ProviderKind: "native",
+			Status:       "Destroyed",
+			Message:      fmt.Sprintf("compose project %s and managed volumes removed", p.Name()),
+		})
 	}
 	fmt.Printf("Adaptix '%s' destroyed (compose project %s, volumes removed)\n", p.Name(), p.Name())
 	return nil

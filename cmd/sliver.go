@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/sliver"
 )
 
@@ -31,6 +32,16 @@ func deploySliver(p *sliver.Provider) error {
 	if err := p.Deploy(ctx); err != nil {
 		return err
 	}
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "deploy", output.LifecycleResult{
+			Action:       "deploy",
+			C2:           "sliver",
+			Instance:     output.Sanitize(p.Name()),
+			ProviderKind: "native",
+			Status:       "Running",
+			Endpoint:     output.Sanitize(p.Endpoint()),
+		})
+	}
 	fmt.Printf("Sliver '%s' started\n", p.Name())
 	fmt.Printf("  Multiplayer listener: %s\n", p.Endpoint())
 	fmt.Printf("  Root: %s\n", p.RootDir())
@@ -43,6 +54,15 @@ func stopSliver(p *sliver.Provider) error {
 	defer cancel()
 	if err := p.Stop(ctx); err != nil {
 		return err
+	}
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "stop", output.LifecycleResult{
+			Action:       "stop",
+			C2:           "sliver",
+			Instance:     output.Sanitize(p.Name()),
+			ProviderKind: "native",
+			Status:       "Stopped",
+		})
 	}
 	fmt.Printf("Sliver '%s' stopped\n", p.Name())
 	return nil
@@ -81,6 +101,20 @@ func destroySliver(p *sliver.Provider, force bool, reader *bufio.Reader) error {
 
 	if err := p.Destroy(ctx); err != nil {
 		return err
+	}
+	if isJSONOutput() {
+		var warnings []string
+		if hasData {
+			warnings = append(warnings, "host data purge skipped in non-interactive JSON mode")
+		}
+		return output.WriteJSON(os.Stdout, "destroy", output.LifecycleResult{
+			Action:       "destroy",
+			C2:           "sliver",
+			Instance:     output.Sanitize(p.Name()),
+			ProviderKind: "native",
+			Status:       "Destroyed",
+			DataPurged:   false,
+		}, warnings...)
 	}
 	fmt.Printf("Sliver '%s' destroyed\n", p.Name())
 	return purgeSliverData(p, reader)

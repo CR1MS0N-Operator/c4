@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
@@ -76,6 +78,18 @@ func listMythicListeners() error {
 		return fmt.Errorf("failed to list listeners: %w", err)
 	}
 
+	if isJSONOutput() {
+		clean := make([]provider.Listener, 0, len(listeners))
+		for _, l := range listeners {
+			l.ID = output.Sanitize(l.ID)
+			l.Name = output.Sanitize(l.Name)
+			l.Type = output.Sanitize(l.Type)
+			l.Host = output.Sanitize(l.Host)
+			clean = append(clean, l)
+		}
+		return output.WriteJSON(os.Stdout, "listener list", clean)
+	}
+
 	if len(listeners) == 0 {
 		fmt.Println("No C2 profiles found.")
 		return nil
@@ -126,6 +140,14 @@ func startMythicListener(name string) error {
 		return fmt.Errorf("failed to start listener %q: %w", name, err)
 	}
 
+	if isJSONOutput() {
+		result.ID = output.Sanitize(result.ID)
+		result.Name = output.Sanitize(result.Name)
+		result.Type = output.Sanitize(result.Type)
+		result.Host = output.Sanitize(result.Host)
+		return output.WriteJSON(os.Stdout, "listener start", result)
+	}
+
 	fmt.Printf("Listener %q (ID: %s) started\n", sanitizeField(result.Name), sanitizeField(result.ID))
 	return nil
 }
@@ -168,6 +190,16 @@ func stopMythicListener(id string) error {
 
 	if err := p.StopListener(ctx, id); err != nil {
 		return fmt.Errorf("failed to stop listener %s: %w", id, err)
+	}
+
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "listener stop", output.LifecycleResult{
+			Action:       "listener stop",
+			C2:           "mythic",
+			Instance:     output.Sanitize(id),
+			ProviderKind: "native",
+			Status:       "Stopped",
+		})
 	}
 
 	fmt.Printf("Listener %s stopped\n", id)

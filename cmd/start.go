@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/spf13/cobra"
 )
 
@@ -52,8 +54,20 @@ func startMythic(name string) error {
 		return err
 	}
 
-	fmt.Printf("Mythic '%s' started\n", name)
 	web, graphQL := mythicURLs(rootConfig.Mythic)
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "start", output.LifecycleResult{
+			Action:       "start",
+			C2:           "mythic",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Running",
+			Endpoint:     output.Sanitize(graphQL),
+			Message:      fmt.Sprintf("Web UI: %s", web),
+		})
+	}
+
+	fmt.Printf("Mythic '%s' started\n", name)
 	fmt.Printf("  Web UI: %s\n", web)
 	fmt.Printf("  GraphQL: %s\n", graphQL)
 	return nil

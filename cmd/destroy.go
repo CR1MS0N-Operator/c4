@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
@@ -24,6 +25,9 @@ var destroyCmd = &cobra.Command{
 		c2 := args[0]
 		force, _ := cmd.Flags().GetBool("force")
 		nameFlag, _ := cmd.Flags().GetString("name")
+		if isJSONOutput() && !force {
+			return fmt.Errorf("destroy with --output json requires --force (interactive confirmation is disabled in JSON mode)")
+		}
 
 		forceExec, _ := cmd.Flags().GetBool("exec")
 		if !forceExec && c2 == "mythic" {
@@ -139,6 +143,21 @@ func destroyMythic(lc mythicLifecycle, mounts mountChecker, dataDirFn func() (st
 	if destroyErr != nil {
 		return fmt.Errorf("destroy Mythic '%s': %w", name, destroyErr)
 	}
+	if isJSONOutput() {
+		var warnings []string
+		if status.Containers > 0 {
+			warnings = append(warnings, "host data purge skipped in non-interactive JSON mode")
+		}
+		return output.WriteJSON(os.Stdout, "destroy", output.LifecycleResult{
+			Action:       "destroy",
+			C2:           "mythic",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Destroyed",
+			DataPurged:   false,
+			Message:      fmt.Sprintf("compose project %s and volumes removed", name),
+		}, warnings...)
+	}
 	fmt.Printf("Mythic '%s' destroyed (compose project %s, volumes removed)\n", name, name)
 
 	// Leftover volumes alone never prove the configured data directory
@@ -239,6 +258,16 @@ func destroyExec(name string) error {
 
 	if err := target.Destroy(ctx); err != nil {
 		return fmt.Errorf("destroy %s: %w", name, err)
+	}
+
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "destroy", output.LifecycleResult{
+			Action:       "destroy",
+			C2:           output.Sanitize(name),
+			Instance:     output.Sanitize(name),
+			ProviderKind: "exec",
+			Status:       "Destroyed",
+		})
 	}
 
 	fmt.Printf("Exec provider '%s' destroyed\n", name)

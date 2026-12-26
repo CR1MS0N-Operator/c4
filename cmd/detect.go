@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/detect"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -35,10 +35,14 @@ func runDetect(apply, asJSON bool) error {
 	r := detect.NewWithProvidersDir(provDir)
 	results := r.RunAll(ctx)
 
-	if asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(results)
+	if asJSON || isJSONOutput() {
+		clean := make([]detect.DetectionResult, 0, len(results))
+		for _, res := range results {
+			res.Name = output.Sanitize(res.Name)
+			res.Path = output.Sanitize(res.Path)
+			clean = append(clean, res)
+		}
+		return output.WriteJSON(os.Stdout, "detect", clean)
 	}
 
 	if len(results) == 0 {

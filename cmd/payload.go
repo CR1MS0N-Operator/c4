@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/spf13/cobra"
 )
@@ -67,6 +69,19 @@ func listMythicPayloads() error {
 	payloads, err := p.Payloads(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to list payloads: %w", err)
+	}
+
+	if isJSONOutput() {
+		clean := make([]provider.Payload, 0, len(payloads))
+		for _, p := range payloads {
+			p.ID = output.Sanitize(p.ID)
+			p.Name = output.Sanitize(p.Name)
+			p.Type = output.Sanitize(p.Type)
+			p.Format = output.Sanitize(p.Format)
+			p.FilePath = output.Sanitize(p.FilePath)
+			clean = append(clean, p)
+		}
+		return output.WriteJSON(os.Stdout, "payload list", clean)
 	}
 
 	if len(payloads) == 0 {

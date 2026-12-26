@@ -10,6 +10,7 @@ import (
 	"github.com/CR1MS0N-Operator/c4/pkg/config"
 	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/CR1MS0N-Operator/c4/pkg/mythic"
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 	"github.com/CR1MS0N-Operator/c4/pkg/sliver"
 	"github.com/spf13/cobra"
@@ -28,6 +29,33 @@ func printHealthStatus(h healthStatus) {
 	fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", sanitizeField(h.name), sanitizeField(h.c2Type), sanitizeField(h.status), sanitizeField(h.host), sanitizeField(h.version))
 	if h.message != "" {
 		fmt.Printf("  └─ %s\n", sanitizeField(h.message))
+	}
+}
+
+func statusToOutput(h healthStatus) output.InstanceStatus {
+	kind := "native"
+	var caps []string
+	switch h.c2Type {
+	case "Mythic":
+		caps = []string{"lifecycle", "status", "listeners", "callbacks", "payloads"}
+	case "Adaptix", "Sliver":
+		caps = []string{"lifecycle", "status"}
+	case "Exec":
+		kind = "exec"
+		caps = []string{"lifecycle", "status"}
+	default:
+		kind = "unconfigured"
+		caps = make([]string, 0)
+	}
+	return output.InstanceStatus{
+		Name:         output.Sanitize(h.name),
+		Type:         output.Sanitize(h.c2Type),
+		Status:       output.Sanitize(h.status),
+		Host:         output.Sanitize(h.host),
+		Version:      output.Sanitize(h.version),
+		Message:      output.Sanitize(h.message),
+		ProviderKind: kind,
+		Capabilities: caps,
 	}
 }
 
@@ -88,9 +116,6 @@ var statusCmd = &cobra.Command{
 
 		rootLogger.Debug().Str("config_host", rootConfig.Mythic.Host).Int("config_port", rootConfig.Mythic.APIPort).Bool("config_ssl", rootConfig.Mythic.SSL).Msg("status check")
 
-		fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "NAME", "TYPE", "STATUS", "HOST", "VERSION")
-		fmt.Println(string(rune(0x2500)) + "────────────────────────────────────────────────────────────────────────────")
-
 		checks := make([]func() healthStatus, 0)
 		if !forceExec && (targetC2 == "" || targetC2 == "mythic") {
 			checks = append(checks, func() healthStatus {
@@ -109,10 +134,12 @@ var statusCmd = &cobra.Command{
 			checks = append(checks, func() healthStatus { return collectSliverStatus(nameFlag) })
 		}
 
-		// Exec providers from ~/.c4/providers/*.yaml
+		// Exec providers from active providers directory
+		var warnings []string
 		execProviders, err := loadExecProviders()
 		if err != nil {
 			rootLogger.Warn().Err(err).Msg("failed to load exec providers")
+			warnings = append(warnings, fmt.Sprintf("failed to load exec providers: %v", err))
 		}
 		for _, ep := range execProviders {
 			if targetC2 != "" && targetC2 != ep.Name() {
@@ -127,12 +154,23 @@ var statusCmd = &cobra.Command{
 			checks = append(checks, func() healthStatus { return collectExecStatus(ep) })
 		}
 
-		for _, row := range runHealthChecks(checks) {
-			printHealthStatus(row)
+		rows := runHealthChecks(checks)
+		if !forceExec && targetC2 == "havoc" {
+			rows = append(rows, healthStatus{name: "havoc", c2Type: "Havoc", status: "Not configured"})
 		}
 
-		if !forceExec && targetC2 == "havoc" {
-			fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "havoc", "Havoc", "Not configured", "", "")
+		if isJSONOutput() {
+			items := make([]output.InstanceStatus, 0, len(rows))
+			for _, row := range rows {
+				items = append(items, statusToOutput(row))
+			}
+			return output.WriteJSON(os.Stdout, "status", items, warnings...)
+		}
+
+		fmt.Printf("%-16s %-10s %-12s %-22s %-10s\n", "NAME", "TYPE", "STATUS", "HOST", "VERSION")
+		fmt.Println(string(rune(0x2500)) + "────────────────────────────────────────────────────────────────────────────")
+		for _, row := range rows {
+			printHealthStatus(row)
 		}
 
 		return nil

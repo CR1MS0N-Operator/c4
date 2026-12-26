@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/output"
 	"github.com/spf13/cobra"
 )
 
@@ -50,6 +52,17 @@ func stopMythic(name string) error {
 
 	if err := p.Stop(ctx); err != nil {
 		return err
+	}
+
+	if isJSONOutput() {
+		return output.WriteJSON(os.Stdout, "stop", output.LifecycleResult{
+			Action:       "stop",
+			C2:           "mythic",
+			Instance:     output.Sanitize(name),
+			ProviderKind: "native",
+			Status:       "Stopped",
+			Message:      "containers kept; use destroy for full teardown",
+		})
 	}
 
 	fmt.Printf("Mythic '%s' stopped (containers kept; use destroy for full teardown)\n", name)
