@@ -18,11 +18,11 @@ func TestNormalizeSocket(t *testing.T) {
 		"ssh://user@host":             "ssh://user@host",
 		// Schemeless values are TCP endpoints in docker's own parsing, bare
 		// hostnames included: docker supplies its default port for them.
-		"localhost:2375":    "tcp://localhost:2375",
+		"localhost:2375":  "tcp://localhost:2375",
 		"192.0.2.10:2376": "tcp://192.0.2.10:2376",
-		"[::1]:2375":        "tcp://[::1]:2375",
-		"localhost":         "tcp://localhost",
-		"docker.sock":       "tcp://docker.sock",
+		"[::1]:2375":      "tcp://[::1]:2375",
+		"localhost":       "tcp://localhost",
+		"docker.sock":     "tcp://docker.sock",
 		// Values that cannot be hostnames stay unix sockets: absolute paths
 		// and relative paths written with a separator.
 		"./relative.sock": "unix://./relative.sock",
