@@ -31,7 +31,8 @@ func runDetect(apply, asJSON bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	r := detect.New()
+	provDir, _ := providersDir()
+	r := detect.NewWithProvidersDir(provDir)
 	results := r.RunAll(ctx)
 
 	if asJSON {
@@ -101,12 +102,10 @@ func detectedExecProviderYAML(res detect.DetectionResult) ([]byte, error) {
 }
 
 func applyDetect(results []detect.DetectionResult) error {
-	home, err := os.UserHomeDir()
+	providersDir, err := providersDir()
 	if err != nil {
-		return fmt.Errorf("home dir: %w", err)
+		return fmt.Errorf("providers dir: %w", err)
 	}
-
-	providersDir := filepath.Join(home, ".c4", "providers")
 	if err := config.EnsurePrivateDir(providersDir); err != nil {
 		return fmt.Errorf("create providers dir: %w", err)
 	}
@@ -153,6 +152,6 @@ func applyDetect(results []detect.DetectionResult) error {
 }
 
 func init() {
-	detectCmd.Flags().Bool("apply", false, "auto-generate c4.toml entries and exec provider YAMLs")
-	detectCmd.Flags().Bool("json", false, "output as JSON")
+	detectCmd.Flags().Bool("apply", false, "generate scaffold exec-provider YAML files for detected non-native frameworks")
+	detectCmd.Flags().Bool("json", false, "output as JSON (compatibility alias for --output json)")
 }

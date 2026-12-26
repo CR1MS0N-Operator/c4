@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CR1MS0N-Operator/c4/pkg/execprovider"
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
 )
 
@@ -37,13 +38,28 @@ type DetectionResult struct {
 
 // Runner runs the detection scans and returns results.
 type Runner struct {
-	homeDir string
+	homeDir      string
+	providersDir string
 }
 
-// New creates a new detection runner.
+// New creates a new detection runner using the default ~/.c4/providers directory.
 func New() *Runner {
 	home, _ := os.UserHomeDir()
-	return &Runner{homeDir: home}
+	provDir := ""
+	if home != "" {
+		provDir = filepath.Join(home, ".c4", "providers")
+	}
+	return &Runner{homeDir: home, providersDir: provDir}
+}
+
+// NewWithProvidersDir creates a detection runner scanning the specified
+// exec-provider YAML directory (falling back to ~/.c4/providers when empty).
+func NewWithProvidersDir(providersDir string) *Runner {
+	r := New()
+	if providersDir != "" {
+		r.providersDir = providersDir
+	}
+	return r
 }
 
 // RunAll runs all detection strategies and returns aggregated results.
@@ -206,11 +222,15 @@ func (r *Runner) checkProcesses(ctx context.Context) []DetectionResult {
 	return results
 }
 
-// checkExecProviders scans ~/.c4/providers/*.yaml for existing exec configs.
+// checkExecProviders scans the active providers directory for *.yaml exec configs
+// and checks tracked process-group liveness when a pid record exists.
 // Returns an empty (non-nil) slice when the providers directory does not exist
 // or holds no YAML configs — a missing directory is "nothing found", not a failure.
 func (r *Runner) checkExecProviders() []DetectionResult {
-	provDir := filepath.Join(r.homeDir, ".c4", "providers")
+	provDir := r.providersDir
+	if provDir == "" {
+		provDir = filepath.Join(r.homeDir, ".c4", "providers")
+	}
 	entries, err := os.ReadDir(provDir)
 	if err != nil {
 		return make([]DetectionResult, 0)
@@ -221,11 +241,21 @@ func (r *Runner) checkExecProviders() []DetectionResult {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
 			continue
 		}
+		yamlPath := filepath.Join(provDir, e.Name())
 		name := strings.TrimSuffix(e.Name(), ".yaml")
+		running := false
+		if cfg, loadErr := execprovider.Load(yamlPath); loadErr == nil {
+			if cfg.Name != "" {
+				name = cfg.Name
+			}
+			if _, state, stErr := execprovider.New(*cfg).TrackedState(); stErr == nil && state == "live" {
+				running = true
+			}
+		}
 		results = append(results, DetectionResult{
 			Name: name, Type: provider.TypeExec,
-			Path:    filepath.Join(provDir, e.Name()),
-			Running: false, Confidence: 1.0,
+			Path:    yamlPath,
+			Running: running, Confidence: 1.0,
 		})
 	}
 	return results

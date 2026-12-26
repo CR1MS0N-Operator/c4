@@ -561,6 +561,12 @@ func (p *Provider) Deploy(_ context.Context) error {
 	return nil
 }
 
+// TrackedState reports the recorded process group and verification state
+// ("absent", "stale", "live", or "unverifiable") for this provider.
+func (p *Provider) TrackedState() (int, string, error) {
+	return p.trackedGroup()
+}
+
 // Destroy runs the configured stop command (the provider's own graceful
 // teardown) and then kills the whole process group recorded at deploy time,
 // so children of the start command cannot be orphaned. The recorded group is
@@ -584,7 +590,7 @@ func (p *Provider) Destroy(ctx context.Context) error {
 
 		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(sctx, "sh", "-c", p.cfg.StopCmd)
-		cmd.Stdout = os.Stdout
+		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
 
 		// A failing stop command must not skip process-group cleanup below:
@@ -604,6 +610,22 @@ func (p *Provider) Destroy(ctx context.Context) error {
 	switch {
 	case readErr == nil:
 		owned, gone, verr := verifyGroup(pgid, token)
+		// When the configured stop command just exited cleanly, the tracked
+		// process may still be tearing down or transitioning through zombie
+		// state (where /proc/<pid>/environ is empty). Poll briefly so a normal
+		// graceful exit settles to gone=true instead of failing as an
+		// unverifiable group, while an unrelated live recycled group still
+		// fails closed.
+		if stopped && verr == nil && !owned && !gone {
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				time.Sleep(25 * time.Millisecond)
+				owned, gone, verr = verifyGroup(pgid, token)
+				if verr != nil || gone || owned {
+					break
+				}
+			}
+		}
 		switch {
 		case verr != nil:
 			return fmt.Errorf("%s: verify process group %d: %w", p.name, pgid, verr)

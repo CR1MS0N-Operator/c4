@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -48,13 +47,12 @@ func runHealthChecks(checks []func() healthStatus) []healthStatus {
 	return rows
 }
 
-// loadExecProviders scans ~/.c4/providers/*.yaml and returns a list of providers.
+// loadExecProviders scans the active providers directory (*.yaml) and returns a list of providers.
 func loadExecProviders() ([]*execprovider.Provider, error) {
-	home, err := os.UserHomeDir()
+	dir, err := providersDir()
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, ".c4", "providers")
 	if _, statErr := os.Stat(dir); statErr == nil {
 		if err := config.EnsurePrivateDir(dir); err != nil {
 			return nil, err

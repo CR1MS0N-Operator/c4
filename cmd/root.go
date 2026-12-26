@@ -76,6 +76,19 @@ var rootCmd = &cobra.Command{
 	},
 }
 
+// providersDir resolves the exec-provider YAML directory beside the active
+// configuration file (defaulting to $HOME/.c4/providers when --config is unset).
+func providersDir() (string, error) {
+	if cfgFile != "" {
+		return filepath.Join(filepath.Dir(cfgFile), "providers"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".c4", "providers"), nil
+}
+
 // Execute adds all child commands to the root command and executes it.
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {

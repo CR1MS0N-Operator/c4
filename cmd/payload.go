@@ -13,7 +13,7 @@ import (
 var payloadCmd = &cobra.Command{
 	Use:   "payload",
 	Short: "Manage C2 payloads",
-	Long:  `Generate and list C2 payloads.`,
+	Long:  `List C2 payloads.`,
 }
 
 func printPayloadTable(payloads []provider.Payload) {
@@ -78,17 +78,6 @@ func listMythicPayloads() error {
 	return nil
 }
 
-// payloadGenerateCmd generates a payload.
-var payloadGenerateCmd = &cobra.Command{
-	Use:   "generate",
-	Short: "Generate a payload",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return fmt.Errorf("not yet implemented")
-	},
-}
-
 func init() {
-	payloadGenerateCmd.Flags().String("c2", "mythic", "C2 provider to use")
-	payloadCmd.AddCommand(payloadGenerateCmd)
 	payloadCmd.AddCommand(payloadListCmd)
 }
