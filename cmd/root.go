@@ -36,7 +36,7 @@ var rootCmd = &cobra.Command{
 	Use:     "c4",
 	Short:   "C4 — C2 Control Center",
 	Long:    `C4 is a command-line control center for managing C2 infrastructure such as Mythic, AdaptixC2, and Sliver.`,
-	Version: c4lib.Version,
+	Version: c4lib.ResolveVersion(),
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := output.ParseFormat(outputFormat); err != nil {
 			return err

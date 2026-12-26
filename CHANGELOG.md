@@ -4,7 +4,15 @@ All notable changes to C4. Format follows [Keep a Changelog](https://keepachange
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-26
+
 ### Added
+- Versioned stdout JSON output contract (`-o/--output text|json`, `schema_version: "v1"`, `pkg/output`, `docs/JSON-CONTRACT.md`, ADR-0008) across `status`, `detect`, `listener`, `callback`, `payload`, `deploy`, `start`, `stop`, and `destroy`
+- Secret override precedence (`C4_MYTHIC_HASURA_SECRET_FILE` > `C4_MYTHIC_HASURA_SECRET` > `c4.toml` `0600`, ADR-0009) with fail-closed permission and size validation
+- Domain glossary (`CONTEXT.md`) and black-box E2E binary lifecycle test suite (`tests/e2e/e2e_test.go`)
+- Build-time version injection (`-ldflags` + `debug.ReadBuildInfo` fallback) and SHA-pinned `.github/workflows/release.yml`
+- Native AdaptixC2 Compose lifecycle provider (`pkg/adaptix`) and Sliver daemon lifecycle provider (`pkg/sliver`)
+- Operator documentation wiki (`docs/README.md`, `docs/QUICKSTART.md`, `docs/CONFIGURATION.md`, `docs/TROUBLESHOOTING.md`, `ROADMAP.md`, `docs/adr/0001..0009`, and terminal demo)
 - Native AdaptixC2 lifecycle integration: upstream build/runtime Compose orchestration, effective-profile validation, status, and guarded teardown
 - Native Sliver daemon lifecycle integration: configured `sliver-server daemon` startup, tracked process state, named instance isolation, status, and guarded root teardown
 - Documentation wiki in `docs/` with quickstart, complete usage guide, configuration reference, troubleshooting, architecture decision records, and a reproducible terminal demo

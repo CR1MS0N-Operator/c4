@@ -15,6 +15,8 @@ ADRs record the decisions that constrain C4's implementation. They are written a
 | [0005](0005-exec-provider-yaml-boundary.md) | Use operator-owned YAML exec providers as the generic integration boundary | Accepted |
 | [0006](0006-mythic-graphql-tls.md) | Treat Mythic GraphQL TLS as an explicit operator trust decision | Accepted |
 | [0007](0007-separate-host-data-deletion.md) | Separate infrastructure teardown from host-data deletion | Accepted |
+| [0008](0008-versioned-json-output-contract.md) | Versioned stdout JSON contract via `-o/--output` separate from `--json` logs | Accepted |
+| [0009](0009-secret-file-and-env-override-precedence.md) | Secret file and environment override precedence for Mythic credentials | Accepted |
 
 ## How to use these records
 
