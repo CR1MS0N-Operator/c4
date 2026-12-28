@@ -118,7 +118,7 @@ Full runbook: [WORKTREES.md](WORKTREES.md).
 - **Do not destroy** live C2 instances without explicit operator confirmation.
 - **Do not change** Compose lifecycle behavior without updating provider tests.
 - **Do not commit** secrets, API tokens, or live C2 configuration.
-- **Do not commit** default passwords — the Compose template requires explicit password environment variables and has no usable credential defaults.
+- **Do not commit** default passwords or live framework credentials; operator-provisioned Compose projects keep credentials outside the repository.
 - **Do not use mutable GitHub Action or reusable-workflow references** — pin workflow `uses:` references to full commit SHAs.
 - **Documentation-only changes** stay documentation-only.
 

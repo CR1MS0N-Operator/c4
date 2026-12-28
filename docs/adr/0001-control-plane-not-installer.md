@@ -15,7 +15,7 @@ C4 operates existing, operator-provisioned infrastructure. It does not:
 
 - clone or install Mythic, AdaptixC2, Sliver, Havoc, or custom C2 frameworks;
 - provision framework credentials or operator accounts;
-- render `resources/compose/mythic.tmpl.yml` during `deploy`;
+- render Compose templates during `deploy`;
 - infer framework-specific start/stop commands for custom tools;
 - treat detection as proof that lifecycle or API operations are supported.
 
@@ -39,6 +39,5 @@ Costs:
 
 - `mythic.local_path` and `adaptix.local_path` point to existing checkouts; see [`pkg/config/config.go`](../../pkg/config/config.go).
 - `sliver.binary_path` names an already available executable; see [`pkg/sliver/provider.go`](../../pkg/sliver/provider.go).
-- `resources/compose/mythic.tmpl.yml` is an asset, not part of the current deploy path.
 - Exec providers require operator-supplied `start`, `stop`, and `health` commands; see [`pkg/execprovider/provider.go`](../../pkg/execprovider/provider.go).
 - Adaptix credential validation is delegated to the effective upstream profile rather than provisioning new credentials; see [`pkg/adaptix/provider.go`](../../pkg/adaptix/provider.go).

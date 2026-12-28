@@ -73,11 +73,10 @@ pkg/                  Core libraries
 ├── detect/           Framework detection logic
 └── c4lib/            Shared constants, including the CLI version
 
-resources/compose/    Compose template assets
 docs/                 Operator wiki, ADRs, troubleshooting, and demo sources
 ```
 
-`resources/compose/mythic.tmpl.yml` is present as a template asset, but no current CLI command renders it. Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`.
+Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`; C4 does not ship or render Compose templates.
 
 ## Command routing today
 
