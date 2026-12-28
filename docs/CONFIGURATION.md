@@ -69,7 +69,7 @@ Initialization refuses to overwrite an existing config. With `--config /path/to/
 | `cert_fingerprint` | string | SHA-256 fingerprint of the Mythic server leaf certificate. Mutually exclusive with `ca_file` and `insecure_skip_verify`. |
 | `ca_file` | string | PEM bundle used instead of the system trust store. Mutually exclusive with the other TLS overrides. |
 | `insecure_skip_verify` | boolean | Disable TLS certificate verification. Mutually exclusive with the other TLS overrides and unsafe on untrusted networks. |
-| `local_path` | string | Existing Mythic Compose project directory, or a direct Compose file path. Lifecycle commands do not render `resources/compose/mythic.tmpl.yml`. |
+| `local_path` | string | Existing Mythic Compose project directory, or a direct Compose file path. Lifecycle commands use the files as-is and do not render templates. |
 | `data_dir` | string | Host data directory offered for separate deletion after `c4 destroy mythic`. Empty disables the purge prompt. Broad operating-system, credential, configuration, personal-data, and container-runtime locations are refused. |
 | `version` | string | Displayed in status output; it is not used to select or render lifecycle assets. |
 
