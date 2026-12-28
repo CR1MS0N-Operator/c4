@@ -3,7 +3,7 @@
 ## Purpose
 C4 is the **C2 Control Center** for the CR1MS0N continuous adversarial validation platform — a CLI to manage existing Mythic and AdaptixC2 Docker Compose deployments, supervise a configured Sliver daemon, query Mythic through its Hasura GraphQL backend, detect Havoc/custom C2 installations, and wrap non-native tools in generic exec providers. A dedicated Havoc provider is not implemented.
 
-Pairs with [NightForge](https://github.com/CR1MS0N-Operator/nightforge) (workstation and host/agent auditing) and `cr1ms0n-t3th3r` (offsec execution harness). See [CONTEXT.md](CONTEXT.md) for canonical terminology.
+Pairs with [NightForge](https://github.com/CR1MS0N-Operator/nightforge) (workstation and host/agent auditing) and `cr1ms0n-t3th3r` (offsec execution harness). See [GLOSSARY.md](GLOSSARY.md) for canonical terminology.
 
 ## Language policy (operator rule, 2026-11-01, decision #289)
 
@@ -80,7 +80,7 @@ go.mod
 - **Documentation-only tasks** stay documentation-only
 
 ## Reference
-- Glossary: [CONTEXT.md](CONTEXT.md)
+- Glossary: [GLOSSARY.md](GLOSSARY.md)
 - Architecture & ADRs: [ARCHITECTURE.md](ARCHITECTURE.md), [docs/adr/README.md](docs/adr/README.md)
 - Threat model: [docs/security/threat-model.md](docs/security/threat-model.md)
 - NightForge: [CR1MS0N-Operator/nightforge](https://github.com/CR1MS0N-Operator/nightforge)
