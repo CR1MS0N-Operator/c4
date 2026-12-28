@@ -1,12 +1,14 @@
 package detect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
@@ -367,19 +369,64 @@ mythic_server
 // TestCheckProcesses_DoesNotMatchShellArgs reproduces the C4-4 false positive
 // with a real child shell whose command-line arguments name every C2 binary.
 func TestCheckProcesses_DoesNotMatchShellArgs(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
+	shPath, err := exec.LookPath("sh")
+	if err != nil {
 		t.Skip("sh not available")
 	}
-	cmd := exec.Command("sh", "-c", "sleep 30 # sliver-server mythic_server mythic-cli havoc-server havocs-server")
+	// An empty PATH hides ps so a failed procDir read cannot fall back to the
+	// live host process table. The child blocks on a shell builtin, needing no
+	// external binary from PATH.
+	t.Setenv("PATH", t.TempDir())
+	in, out, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	cmd := exec.Command(shPath, "-c", "read _ # sliver-server mythic_server mythic-cli havoc-server havocs-server")
+	cmd.Stdin = in
 	if err := cmd.Start(); err != nil {
+		_ = in.Close()
+		_ = out.Close()
 		t.Fatalf("start child shell: %v", err)
 	}
+	_ = in.Close()
 	t.Cleanup(func() {
+		_ = out.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
 
-	r := &Runner{homeDir: t.TempDir()}
+	// Mirror only the real child shell's proc entry into a private proc table
+	// so a C2 daemon elsewhere on the host cannot skew the assertion.
+	livePidDir := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid))
+	procDir := t.TempDir()
+	mirrored := map[string][]byte{}
+	for _, name := range []string{"comm", "cmdline"} {
+		data, err := os.ReadFile(filepath.Join(livePidDir, name))
+		if err != nil {
+			continue
+		}
+		mirrored[name] = data
+		mirrorDir := filepath.Join(procDir, "1")
+		if err := os.MkdirAll(mirrorDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mirrorDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmdline := mirrored["cmdline"]
+	if len(cmdline) == 0 {
+		t.Skip("child /proc cmdline unavailable")
+	}
+	// Guard against a vacuous pass: the mirrored cmdline must actually carry
+	// the C2 names in the child shell's arguments.
+	for _, name := range []string{"sliver-server", "mythic_server", "mythic-cli", "havoc-server", "havocs-server"} {
+		if !bytes.Contains(cmdline, []byte(name)) {
+			t.Fatalf("child cmdline %q does not contain %q", cmdline, name)
+		}
+	}
+
+	r := &Runner{homeDir: t.TempDir(), procDir: procDir}
 	got := r.checkProcesses(context.Background())
 	if got == nil {
 		t.Fatal("checkProcesses() returned nil, want empty slice")
