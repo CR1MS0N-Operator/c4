@@ -168,7 +168,10 @@ func TestRunAll_EmptySystem(t *testing.T) {
 // TestRunAll_EmptySystemMarshalsToArray pins the reason the empty slice
 // matters: `c4 detect --json` must emit [] and not null.
 func TestRunAll_EmptySystemMarshalsToArray(t *testing.T) {
-	r := &Runner{homeDir: t.TempDir()}
+	// An empty procDir hides host processes and an empty PATH hides the host
+	// docker CLI, so a live C2 daemon on the test machine cannot affect RunAll.
+	t.Setenv("PATH", t.TempDir())
+	r := &Runner{homeDir: t.TempDir(), procDir: t.TempDir()}
 	out, err := json.Marshal(r.RunAll(context.Background()))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
