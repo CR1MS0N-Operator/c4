@@ -60,7 +60,7 @@ Run `go vet ./... && go test ./...` before every commit. The current CI workflow
 - `gofmt`/`gofumpt` clean, `go vet` clean — no lint suppressions without a comment.
 - Errors are values: wrap with `fmt.Errorf("...: %w", err)`; never swallow errors silently.
 - New native C2 backends implement `pkg/provider` and need explicit CLI wiring; generic command-backed tools can use exec-provider YAML without code changes.
-- Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`. `resources/compose` is a template asset and is not rendered by the current deploy path.
+- Mythic lifecycle commands use the existing Compose project configured by `mythic.local_path`; they do not render templates.
 - Adaptix lifecycle commands use the existing checkout configured by `adaptix.local_path`; its deploy/build, start, stop, and destroy semantics are not interchangeable with Mythic.
 - Sliver lifecycle commands use the process-supervision rules in `pkg/sliver`/`pkg/execprovider`; do not weaken token or root validation to simplify tests.
 - Config lives in `pkg/config`; defaults are written to `~/.c4/c4.toml` by `c4 init`.
@@ -116,7 +116,7 @@ Full runbook: [WORKTREES.md](WORKTREES.md).
 ## Guardrails
 
 - **Do not destroy** live C2 instances without explicit operator confirmation.
-- **Do not modify** `resources/compose/` templates without updating provider tests.
+- **Do not change** Compose lifecycle behavior without updating provider tests.
 - **Do not commit** secrets, API tokens, or live C2 configuration.
 - **Do not commit** default passwords — the Compose template requires explicit password environment variables and has no usable credential defaults.
 - **Do not use mutable GitHub Action or reusable-workflow references** — pin workflow `uses:` references to full commit SHAs.
