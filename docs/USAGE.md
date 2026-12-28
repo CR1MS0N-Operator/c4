@@ -148,7 +148,7 @@ Fields returned by frameworks are sanitized before being written to the terminal
 
 - `deploy`, `start`, `stop`, `status`, and `destroy` accept `--name`; without it, the Compose project is `mythic`.
 - `mythic.local_path` may be a project directory or direct Compose file path. Directory mode recognizes standard Compose base names and includes one standard override file when present.
-- `deploy mythic` runs `docker compose up -d`; `start mythic` also runs `up -d` for the configured files. Neither renders `resources/compose/mythic.tmpl.yml`.
+- `deploy mythic` runs `docker compose up -d`; `start mythic` also runs `up -d` for the configured files. Neither renders a Compose template; both act on the configured files as-is.
 - `status mythic` combines two independent probes: Docker Compose state for the selected local project and GraphQL endpoint health for the configured endpoint. Endpoint health alone does not prove an explicitly named local project exists.
 - `stop mythic` uses `docker compose stop`: containers are stopped but kept, along with networks, volumes, and data.
 - `destroy mythic` first verifies that the selected project has containers or Compose-labeled volumes, then uses `docker compose down -v`. It also removes provably retired non-external volumes left by older Compose declarations and reports volumes it cannot safely remove.
