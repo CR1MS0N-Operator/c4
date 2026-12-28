@@ -15,10 +15,12 @@
 package detect
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,7 @@ type DetectionResult struct {
 type Runner struct {
 	homeDir      string
 	providersDir string
+	procDir      string // defaults to "/proc" when empty
 }
 
 // New creates a new detection runner using the default ~/.c4/providers directory.
@@ -185,35 +188,137 @@ func (r *Runner) checkDocker(ctx context.Context) []DetectionResult {
 	return results
 }
 
-// checkProcesses looks for C2 server processes.
+// checkProcesses looks for C2 server processes by matching executable names
+// rather than full command lines, preventing false positives when a tool name
+// appears only in another process's arguments.
 // Returns an empty (non-nil) slice when the process listing cannot be read —
-// a failed ps means "no processes seen", not a failure.
+// an unreadable listing means "no processes seen", not a failure.
 func (r *Runner) checkProcesses(ctx context.Context) []DetectionResult {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "ps", "aux")
-	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return make([]DetectionResult, 0)
+	}
+	procDir := r.procDir
+	if procDir == "" {
+		procDir = "/proc"
+	}
+	if names, err := readProcExecNames(ctx, procDir); err == nil {
+		return matchProcessNames(names)
+	}
+	if ctx.Err() != nil {
+		return make([]DetectionResult, 0)
+	}
+	names, err := readPSExecNames(ctx)
 	if err != nil {
 		return make([]DetectionResult, 0)
 	}
+	return matchProcessNames(names)
+}
+
+func readProcExecNames(ctx context.Context, procDir string) ([]string, error) {
+	entries, err := os.ReadDir(procDir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		pidDir := filepath.Join(procDir, entry.Name())
+		if comm, err := os.ReadFile(filepath.Join(pidDir, "comm")); err == nil {
+			if name := strings.TrimSpace(string(comm)); name != "" {
+				names = append(names, name)
+			}
+		}
+		if cmdline, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil {
+			if name := cmdlineArgv0Base(cmdline); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names, nil
+}
+
+func cmdlineArgv0Base(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	arg0, _, _ := bytes.Cut(data, []byte{0})
+	trimmed := strings.TrimSpace(string(arg0))
+	if trimmed == "" {
+		return ""
+	}
+	base := filepath.Base(trimmed)
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}
+
+func readPSExecNames(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ps", "-eo", "comm=")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	return parsePSCommOutput(string(out)), nil
+}
+
+func parsePSCommOutput(output string) []string {
+	names := make([]string, 0)
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// macOS ps prints the full executable path for comm=; Linux prints the
+		// basename. Taking filepath.Base handles both without reading arguments.
+		base := filepath.Base(line)
+		if base == "." || base == string(filepath.Separator) {
+			continue
+		}
+		names = append(names, base)
+	}
+	return names
+}
+
+func matchProcessNames(names []string) []DetectionResult {
+	var mythic, sliver, havoc bool
+	for _, name := range names {
+		switch name {
+		case "mythic_server", "mythic-cli":
+			mythic = true
+		case "sliver-server":
+			sliver = true
+		case "havoc-server", "havocs-server":
+			havoc = true
+		}
+	}
 
 	results := make([]DetectionResult, 0)
-	output := string(out)
-
-	if strings.Contains(output, "mythic_server") || strings.Contains(output, "mythic-cli") {
+	if mythic {
 		results = append(results, DetectionResult{
 			Name: "mythic", Type: provider.TypeMythic,
 			Running: true, Confidence: 0.85,
 		})
 	}
-	if strings.Contains(output, "sliver-server") {
+	if sliver {
 		results = append(results, DetectionResult{
 			Name: "sliver", Type: provider.TypeSliver,
 			Running: true, Confidence: 0.85,
 		})
 	}
-	if strings.Contains(output, "havoc-server") || strings.Contains(output, "havocs-server") {
+	if havoc {
 		results = append(results, DetectionResult{
 			Name: "havoc", Type: provider.TypeHavoc,
 			Running: true, Confidence: 0.85,

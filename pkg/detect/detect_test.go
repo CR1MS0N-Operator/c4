@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/CR1MS0N-Operator/c4/pkg/provider"
@@ -190,5 +192,221 @@ func TestSubChecksNeverReturnNil(t *testing.T) {
 		if results == nil {
 			t.Errorf("%s() returned nil, want empty slice", name)
 		}
+	}
+}
+
+// TestCheckProcesses_ProcMatching verifies that C4-5 matches only exact
+// executable names from /proc/<pid>/comm or NUL-delimited argv[0] basename,
+// never substrings in arguments or affixed executable names.
+func TestCheckProcesses_ProcMatching(t *testing.T) {
+	type procEntry struct {
+		pid     string
+		comm    string
+		cmdline string
+		asFile  bool
+	}
+	wantResult := func(name string, typ provider.Type) DetectionResult {
+		return DetectionResult{Name: name, Type: typ, Running: true, Confidence: 0.85}
+	}
+
+	tests := []struct {
+		name    string
+		entries []procEntry
+		want    []DetectionResult
+	}{
+		{
+			name: "shell and tool arguments do not match",
+			entries: []procEntry{
+				{pid: "101", comm: "sh\n", cmdline: "sh\x00-c\x00echo sliver-server mythic_server mythic-cli havoc-server havocs-server\x00"},
+				{pid: "102", comm: "grep\n", cmdline: "grep\x00sliver-server\x00/var/log/syslog\x00"},
+				{pid: "103", comm: "python3\n", cmdline: "/usr/bin/python3\x00/opt/mythic_server.py\x00"},
+			},
+			want: []DetectionResult{},
+		},
+		{
+			name: "partial and affixed executable names do not match",
+			entries: []procEntry{
+				{pid: "201", comm: "sliver-server-t\n", cmdline: "/usr/local/bin/sliver-server-test\x00"},
+				{pid: "202", comm: "my-sliver-serve\n", cmdline: "/opt/my-sliver-server\x00"},
+				{pid: "203", comm: "havoc-server.bk\n", cmdline: "./havoc-server.bak\x00"},
+			},
+			want: []DetectionResult{},
+		},
+		{
+			name: "non-pid, non-positive pid, and non-directory entries ignored",
+			entries: []procEntry{
+				{pid: "self", comm: "sliver-server\n"},
+				{pid: "0", comm: "sliver-server\n"},
+				{pid: "-1", comm: "sliver-server\n"},
+				{pid: "301", comm: "sliver-server\n", asFile: true},
+				{pid: "302", comm: "", cmdline: ""},
+				{pid: "303", cmdline: "/\x00"},
+			},
+			want: []DetectionResult{},
+		},
+		{
+			name: "exact comm matches all frameworks",
+			entries: []procEntry{
+				{pid: "401", comm: "mythic_server\n"},
+				{pid: "402", comm: "sliver-server\n"},
+				{pid: "403", comm: "havoc-server\n"},
+			},
+			want: []DetectionResult{
+				wantResult("mythic", provider.TypeMythic),
+				wantResult("sliver", provider.TypeSliver),
+				wantResult("havoc", provider.TypeHavoc),
+			},
+		},
+		{
+			name: "alternate names mythic-cli and havocs-server match",
+			entries: []procEntry{
+				{pid: "501", comm: "mythic-cli\n"},
+				{pid: "502", comm: "havocs-server\n"},
+			},
+			want: []DetectionResult{
+				wantResult("mythic", provider.TypeMythic),
+				wantResult("havoc", provider.TypeHavoc),
+			},
+		},
+		{
+			name: "argv0 basename matches full, relative, and spaced paths",
+			entries: []procEntry{
+				{pid: "601", cmdline: "/opt/My Tools/sliver-server\x00daemon\x00"},
+				{pid: "602", cmdline: "./mythic_server\x00"},
+				{pid: "603", cmdline: "/usr/local/bin/havoc-server\x00--config\x00/etc/havoc.yml\x00"},
+			},
+			want: []DetectionResult{
+				wantResult("mythic", provider.TypeMythic),
+				wantResult("sliver", provider.TypeSliver),
+				wantResult("havoc", provider.TypeHavoc),
+			},
+		},
+		{
+			name: "duplicate matches collapse in deterministic order",
+			entries: []procEntry{
+				{pid: "701", comm: "havocs-server\n", cmdline: "/opt/havocs-server\x00"},
+				{pid: "702", comm: "mythic-cli\n", cmdline: "/opt/mythic_server\x00"},
+				{pid: "703", comm: "mythic_server\n"},
+				{pid: "704", comm: "sliver-server\n", cmdline: "/opt/sliver-server\x00daemon\x00"},
+			},
+			want: []DetectionResult{
+				wantResult("mythic", provider.TypeMythic),
+				wantResult("sliver", provider.TypeSliver),
+				wantResult("havoc", provider.TypeHavoc),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			procDir := t.TempDir()
+			for _, e := range tc.entries {
+				p := filepath.Join(procDir, e.pid)
+				if e.asFile {
+					if err := os.WriteFile(p, []byte("sliver-server"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err := os.MkdirAll(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if e.comm != "" {
+					if err := os.WriteFile(filepath.Join(p, "comm"), []byte(e.comm), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if e.cmdline != "" {
+					if err := os.WriteFile(filepath.Join(p, "cmdline"), []byte(e.cmdline), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			r := &Runner{homeDir: t.TempDir(), procDir: procDir}
+			got := r.checkProcesses(context.Background())
+			if got == nil {
+				t.Fatal("checkProcesses() returned nil, want empty slice")
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("checkProcesses() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckProcesses_PSCommFallback verifies the non-/proc ps -eo comm= parser
+// handles Linux basenames and macOS full paths (including spaces) without
+// matching partial names or blank/root entries.
+func TestCheckProcesses_PSCommFallback(t *testing.T) {
+	psOut := `
+systemd
+kworker/R-rcu_g
+/
+.
+my-sliver-server
+sliver-server-wrapper
+/usr/local/bin/sliver-server
+/Applications/C2 Tools/havoc-server
+mythic_server
+`
+	got := matchProcessNames(parsePSCommOutput(psOut))
+	want := []DetectionResult{
+		{Name: "mythic", Type: provider.TypeMythic, Running: true, Confidence: 0.85},
+		{Name: "sliver", Type: provider.TypeSliver, Running: true, Confidence: 0.85},
+		{Name: "havoc", Type: provider.TypeHavoc, Running: true, Confidence: 0.85},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("matchProcessNames(parsePSCommOutput(...)) = %+v, want %+v", got, want)
+	}
+}
+
+// TestCheckProcesses_DoesNotMatchShellArgs reproduces the C4-4 false positive
+// with a real child shell whose command-line arguments name every C2 binary.
+func TestCheckProcesses_DoesNotMatchShellArgs(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cmd := exec.Command("sh", "-c", "sleep 30 # sliver-server mythic_server mythic-cli havoc-server havocs-server")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child shell: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	r := &Runner{homeDir: t.TempDir()}
+	got := r.checkProcesses(context.Background())
+	if got == nil {
+		t.Fatal("checkProcesses() returned nil, want empty slice")
+	}
+	if len(got) != 0 {
+		t.Errorf("checkProcesses() reported %+v for shell command-line args, want []", got)
+	}
+}
+
+// TestCheckProcesses_CancelledContext verifies a cancelled context returns an
+// empty non-nil slice without scanning processes.
+func TestCheckProcesses_CancelledContext(t *testing.T) {
+	procDir := t.TempDir()
+	pidDir := filepath.Join(procDir, "999")
+	if err := os.MkdirAll(pidDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "comm"), []byte("sliver-server\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	r := &Runner{homeDir: t.TempDir(), procDir: procDir}
+	got := r.checkProcesses(ctx)
+	if got == nil {
+		t.Fatal("checkProcesses() returned nil, want empty slice")
+	}
+	if len(got) != 0 {
+		t.Errorf("checkProcesses() with cancelled context = %+v, want []", got)
 	}
 }
