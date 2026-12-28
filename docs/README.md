@@ -18,6 +18,9 @@ This directory is C4's in-repo wiki. It is organized around the way an operator,
 - [Usage guide](USAGE.md) — complete operator manual, command reference, provider lifecycle semantics, detection, logging, and Mythic TLS.
 - [Configuration reference](CONFIGURATION.md) — every `c4.toml` section and exec-provider YAML key, including state files and permissions.
 - [Architecture](../ARCHITECTURE.md) — package layout, runtime flow, provider boundary, lifecycle safety model, and Mermaid diagrams.
+- [Glossary](../GLOSSARY.md) — canonical domain terminology for providers, instances, and CLI contracts.
+- [JSON output contract](JSON-CONTRACT.md) — versioned `v1` stdout JSON envelope (`-o/--output json`).
+- [AdaptixC2 and Sliver API spike](ADAPTIX-SLIVER-API-SPIKE.md) — feasibility assessment for read-only inventory APIs and stdlib/security constraints.
 - [Troubleshooting](TROUBLESHOOTING.md) — symptom-to-cause-to-fix guide for configuration, Compose, process, and TLS failures.
 - [Roadmap](../ROADMAP.md) — scoped, evidence-based directions derived from current repository gaps.
 
