@@ -128,7 +128,7 @@ These are the rules future changes must preserve. They are written against the i
 - Third-party GitHub Actions and reusable workflows must be pinned to full commit SHAs. Mutable branches and tags are findings, even when the referenced repository is estate-owned.
 - Workflow tokens must declare the least permissions needed, normally `contents: read`. `pull_request_target` must not run contributor-controlled code with a privileged token.
 - Security scanning is deterministic and enforced in CI through `secscan`; see [secscan.md](secscan.md). A scan bypass, rule disablement, or baseline entry requires the same review as a code change.
-- Go dependencies are tracked in `go.mod`/`go.sum`, covered by Dependabot and govulncheck. Tool installation in CI must be version-pinned rather than `@latest`.
+- Go dependencies are tracked in `go.mod`/`go.sum`, covered by Renovate and govulncheck. Tool installation in CI must be version-pinned rather than `@latest`.
 
 ### Deserialization and data parsing
 
