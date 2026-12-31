@@ -7,7 +7,7 @@ edition = "2024"
 hot = ["rune/hot"]
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "525025527ba1b763aca171e4e9e63688216c32eb" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "46dda6dff3499bf7eb806f42863b402e4bf14078" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
